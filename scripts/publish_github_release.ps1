@@ -189,8 +189,11 @@ if ($UpdateLatest) {
     $targetTag = $latestTag
 } else {
     $targetTag = $Version
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & gh release view $targetTag --repo $RepoSlug *> $null
     $exists = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $prevEap
     if ($exists) {
         Write-Host "  Release '$targetTag' already exists; updating asset with --clobber..."
         & gh release upload $targetTag $ZipPath --repo $RepoSlug --clobber
