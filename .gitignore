@@ -1,0 +1,29 @@
+# Build & Packaging Outputs
+bin/
+obj/
+publish/
+release/
+
+# Local User Data & Logs
+data/
+webview2/
+settings.json
+cache.json
+*.log
+*.pdb
+
+# IDE & Editor Files
+.vs/
+.vscode/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Temporary & Raw Assets
+tests/*.png
+*.tif
+*.tiff
+
+# Private Local Scripts
+scripts/update_release_and_drive.ps1

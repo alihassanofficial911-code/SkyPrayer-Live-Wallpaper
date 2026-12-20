@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>إعدادات SkyPrayer Live Wallpaper</title>
+    <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+    <header class="app-header">
+        <div class="brand">
+            <div class="brand-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M20.2 14.4A8.5 8.5 0 0 1 9.6 3.8a8.5 8.5 0 1 0 10.6 10.6Z" />
+                </svg>
+            </div>
+            <div>
+                <h1 id="titleMain">إعدادات SkyPrayer</h1>
+                <p id="titleSub">خلفية السماء ومواقيت الصلاة الحية</p>
+            </div>
+        </div>
+        <span class="loc-pill" id="headerLocPill">--</span>
+    </header>
+
+    <main class="content">
+        <!-- Card 1: Location -->
+        <section class="card">
+            <div class="card-head">
+                <h2 id="secLocTitle">الموقع والمدينة</h2>
+                <span class="status-pill" id="locSourceBadge">--</span>
+            </div>
+
+            <div class="setting-row">
+                <div>
+                    <div class="label" id="lblAutoLoc">تحديد الموقع تلقائياً عبر ويندوز (Wi-Fi / GPS)</div>
+                    <div class="hint" id="hintAutoLoc">يتجاهل موقع IP غير الدقيق ويستخدم موقع ويندوز الحقيقي.</div>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="chkAutoLoc" />
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="btnDetectWin">تحديث عبر ويندوز</button>
+                <button type="button" class="btn btn-amber" id="btnOpenWinLoc" hidden>فتح إعدادات الموقع في ويندوز</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="search-grid">
+                <input type="text" class="input" id="txtCitySearch" placeholder="ابحث عن مدينة (مثلاً: القاهرة، الإسكندرية، الرياض)..." />
+                <button type="button" class="btn btn-sky" id="btnSearchCity">بحث</button>
+            </div>
+            <select class="select" id="selCityResults" hidden></select>
+
+            <div class="coords-grid">
+                <div class="field">
+                    <label for="txtCityName" id="lblCityName">اسم المدينة المعروض</label>
+                    <input type="text" class="input" id="txtCityName" />
+                </div>
+                <div class="field">
+                    <label for="txtLat" id="lblLat">خط العرض (Lat)</label>
+                    <input type="text" class="input ltr" id="txtLat" />
+                </div>
+                <div class="field">
+                    <label for="txtLon" id="lblLon">خط الطول (Lon)</label>
+                    <input type="text" class="input ltr" id="txtLon" />
+                </div>
+            </div>
+        </section>
+
+        <!-- Card 2: Prayer Times & Notifications -->
+        <section class="card">
+            <div class="card-head">
+                <h2 id="secPrayerTitle">مواقيت الصلاة والإشعارات</h2>
+            </div>
+
+            <div class="two-col">
+                <div class="field">
+                    <label for="selMethod" id="lblMethod">طريقة حساب المواقيت</label>
+                    <select class="select" id="selMethod"></select>
+                </div>
+                <div class="field">
+                    <label id="lblHijri">تعديل التاريخ الهجري (± يوم)</label>
+                    <div class="stepper">
+                        <button type="button" class="step-btn" data-step="hijriOffset" data-delta="-1">−</button>
+                        <input type="number" id="numHijriOffset" min="-2" max="2" value="0" />
+                        <button type="button" class="step-btn" data-step="hijriOffset" data-delta="1">+</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="setting-row">
+                <div>
+                    <div class="label" id="lblNotifyAdhan">إشعار عند دخول وقت الأذان</div>
+                    <div class="hint" id="hintNotifyAdhan">يعرض إشعار ويندوز يتضمن الوقت المتبقي على الإقامة.</div>
+                </div>
+                <label class="switch">
+                    <input type="checkbox" id="chkNotifyAdhan" />
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div class="setting-row">
+                <div>
+                    <div class="label" id="lblNotifyBefore">تذكير قبل الصلاة (بالدقائق)</div>
+                    <div class="hint" id="hintNotifyBefore">ضع 0 لإيقاف التذكير المسبق.</div>
+                </div>
+                <div class="stepper compact">
+                    <button type="button" class="step-btn" data-step="notifyBefore" data-delta="-1">−</button>
+                    <input type="number" id="numNotifyBefore" min="0" max="60" value="10" />
+                    <button type="button" class="step-btn" data-step="notifyBefore" data-delta="1">+</button>
+                </div>
+            </div>
+        </section>
+
+        <!-- Card 3: Iqama Countdown -->
+        <section class="card card-emerald">
+            <div class="card-head">
+                <h2 id="secIqamaTitle">عدّاد الإقامة بعد الأذان</h2>
+                <span class="hint-inline" id="lblNoSunriseIqama">الشروق بدون إقامة</span>
+            </div>
+
+            <div class="two-col toggles-row">
+                <div class="setting-row tight">
+                    <span class="label" id="lblEnableIqama">تفعيل عدّاد الإقامة بعد الأذان</span>
+                    <label class="switch emerald">
+                        <input type="checkbox" id="chkEnableIqama" />
+                        <span class="slider"></span>
+                    </label>
+                </div>
+                <div class="setting-row tight">
+                    <span class="label" id="lblNotifyIqama">إشعار عند دخول وقت الإقامة</span>
+                    <label class="switch emerald">
+                        <input type="checkbox" id="chkNotifyIqama" />
+                        <span class="slider"></span>
+                    </label>
+                </div>
+            </div>
+
+            <div class="iqama-grid" id="iqamaGrid">
+                <div class="iqama-cell">
+                    <label for="numIqFajr" id="lblIqFajr">الفجر</label>
+                    <div class="stepper mini">
+                        <button type="button" class="step-btn" data-step="iqFajr" data-delta="-1">−</button>
+                        <input type="number" id="numIqFajr" min="0" max="45" value="20" />
+                        <button type="button" class="step-btn" data-step="iqFajr" data-delta="1">+</button>
+                    </div>
+                </div>
+                <div class="iqama-cell">
+                    <label for="numIqDhuhr" id="lblIqDhuhr">الظهر</label>
+                    <div class="stepper mini">
+                        <button type="button" class="step-btn" data-step="iqDhuhr" data-delta="-1">−</button>
+                        <input type="number" id="numIqDhuhr" min="0" max="45" value="15" />
+                        <button type="button" class="step-btn" data-step="iqDhuhr" data-delta="1">+</button>
+                    </div>
+                </div>
+                <div class="iqama-cell">
+                    <label for="numIqAsr" id="lblIqAsr">العصر</label>
+                    <div class="stepper mini">
+                        <button type="button" class="step-btn" data-step="iqAsr" data-delta="-1">−</button>
+                        <input type="number" id="numIqAsr" min="0" max="45" value="15" />
+                        <button type="button" class="step-btn" data-step="iqAsr" data-delta="1">+</button>
+                    </div>
+                </div>
+                <div class="iqama-cell">
+                    <label for="numIqMaghrib" id="lblIqMaghrib">المغرب</label>
+                    <div class="stepper mini">
+                        <button type="button" class="step-btn" data-step="iqMaghrib" data-delta="-1">−</button>
+                        <input type="number" id="numIqMaghrib" min="0" max="45" value="10" />
+                        <button type="button" class="step-btn" data-step="iqMaghrib" data-delta="1">+</button>
+                    </div>
+                </div>
+                <div class="iqama-cell">
+                    <label for="numIqIsha" id="lblIqIsha">العشاء</label>
+                    <div class="stepper mini">
+                        <button type="button" class="step-btn" data-step="iqIsha" data-delta="-1">−</button>
+                        <input type="number" id="numIqIsha" min="0" max="45" value="15" />
+                        <button type="button" class="step-btn" data-step="iqIsha" data-delta="1">+</button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- Card 4: Display, Performance & Preview -->
+        <section class="card">
+            <div class="card-head">
+                <h2 id="secDisplayTitle">العرض والأداء والمعاينة المباشرة</h2>
+            </div>
+
+            <div class="two-col">
+                <div class="field">
+                    <label for="selLang" id="lblLang">لغة الواجهة</label>
+                    <select class="select" id="selLang">
+                        <option value="ar">العربية</option>
+                        <option value="en">English</option>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="rngOpacity" class="range-head">
+                        <span id="lblOpacity">شفافية اللوحة</span>
+                        <span class="pct-badge" id="opacityPct">85%</span>
+                    </label>
+                    <input type="range" class="range" id="rngOpacity" min="40" max="100" step="1" value="85" />
+                </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="setting-row tight">
+                <span class="label" id="lblStartWin">التشغيل تلقائياً مع ويندوز</span>
+                <label class="switch">
+                    <input type="checkbox" id="chkStartWin" />
+                    <span class="slider"></span>
+                </label>
+            </div>
+            <div class="setting-row tight">
+                <span class="label" id="lblAutoPause">الإيقاف التلقائي الذكي (0% GPU مع الألعاب والبرامج)</span>
+                <label class="switch">
+                    <input type="checkbox" id="chkAutoPause" />
+                    <span class="slider"></span>
+                </label>
+            </div>
+            <div class="setting-row tight">
+                <span class="label" id="lblMultiMon">تمديد الخلفية على الشاشات المتعددة</span>
+                <label class="switch">
+                    <input type="checkbox" id="chkMultiMon" />
+                    <span class="slider"></span>
+                </label>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="preview-header">
+                <span class="label" id="lblPreviewTitle">معاينة فورية على سطح المكتب</span>
+                <span class="hint-inline" id="lblPreviewHint">اضغط "الوضع الحقيقي" للعودة</span>
+            </div>
+            <div class="preview-pills" id="previewPills"></div>
+        </section>
+    </main>
+
+    <footer class="action-bar">
+        <div class="toast" id="toastMsg" role="status" aria-live="polite"></div>
+        <div class="actions">
+            <button type="button" class="btn btn-primary" id="btnSave">حفظ وتطبيق</button>
+            <button type="button" class="btn btn-secondary" id="btnCancel">إلغاء</button>
+        </div>
+    </footer>
+
+    <script src="settings.js"></script>
+</body>
+</html>

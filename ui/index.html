@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SkyPrayer Live Wallpaper</title>
+    <link rel="stylesheet" href="style.css" />
+</head>
+<body class="theme-night">
+    <canvas id="skyCanvas"></canvas>
+
+    <aside class="hud-container" id="hudContainer">
+        <!-- Clock & Date Header -->
+        <section class="glass-card header-card">
+            <div class="clock-row">
+                <span class="clock-time" id="clockTime">--:--</span>
+                <span class="clock-period" id="clockPeriod"></span>
+            </div>
+            <div class="date-group">
+                <div class="hijri-date" id="hijriDate"></div>
+                <div class="greg-date" id="gregDate"></div>
+            </div>
+            <div class="meta-row">
+                <span class="location-chip">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0Z"></path>
+                        <circle cx="12" cy="10" r="3"></circle>
+                    </svg>
+                    <span id="locationName">القاهرة، مصر</span>
+                </span>
+                <span class="moon-tag" id="moonPhaseTag" hidden></span>
+                <span class="status-badge" id="statusBadge" hidden></span>
+            </div>
+        </section>
+
+        <!-- Current Weather & 8-Hour Forecast -->
+        <section class="glass-card weather-card">
+            <div class="weather-main">
+                <div class="weather-primary">
+                    <div class="weather-icon" id="weatherIcon"></div>
+                    <div class="temp-current" id="tempCurrent">--°</div>
+                </div>
+                <div class="weather-details">
+                    <div class="weather-desc" id="weatherDesc">--</div>
+                    <div class="weather-sub" id="feelsLike"></div>
+                    <div class="weather-sub">
+                        <span id="humidity"></span> • <span id="windSpeed"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="hourly-strip" id="hourlyStrip"></div>
+            <div class="weather-sync-footer" id="weatherSyncFooter"></div>
+        </section>
+
+        <!-- Prayer Times & Live Countdown -->
+        <section class="glass-card prayer-card">
+            <div class="prayer-header">
+                <span class="prayer-title" id="prayerTitle">مواقيت الصلاة</span>
+            </div>
+            <div class="next-prayer-box">
+                <div class="next-meta">
+                    <span class="next-label" id="nextPrayerLabel">الصلاة القادمة</span>
+                    <span class="next-name" id="nextPrayerName">--</span>
+                </div>
+                <span class="countdown-timer" id="countdownTimer">--:--:--</span>
+            </div>
+            <div class="progress-track">
+                <div class="progress-fill" id="prayerProgressBar"></div>
+            </div>
+            <div class="prayer-list" id="prayerList"></div>
+        </section>
+    </aside>
+
+    <script src="astronomy.js"></script>
+    <script type="module" src="sky-engine.js"></script>
+    <script type="module" src="hud.js"></script>
+</body>
+</html>

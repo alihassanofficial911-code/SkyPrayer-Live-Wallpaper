@@ -1,0 +1,553 @@
+:root {
+    --hud-opacity: 0.85;
+    --font-stack: 'Segoe UI Variable Display', 'Segoe UI', Tahoma, Arial, sans-serif;
+
+    /* Live 3D celestial lighting telemetry (updated dynamically by SkyEngine) */
+    --celestial-light-rgb: 125, 170, 235;
+    --celestial-light-color: rgb(125, 170, 235);
+    --celestial-glow-x: 50%;
+    --celestial-glow-y: 22%;
+    --celestial-intensity: 0.25;
+    --hud-tint: rgba(125, 170, 235, 0.05);
+    --hud-shadow-angle: 115deg;
+    --hud-shadow-x: 10px;
+    --hud-shadow-y: 12px;
+
+    /* Default: Night theme (VisionOS/Apple translucent dark glass — zero DWM live blur) */
+    --card-bg: rgba(10, 17, 34, 0.72);
+    --card-border: rgba(255, 255, 255, 0.16);
+    --card-shadow-ambient: rgba(2, 6, 18, 0.42);
+    --specular-strong: 0.40;
+    --sheen-alpha: 0.09;
+    --text-primary: #f8fafc;
+    --text-secondary: rgba(226, 232, 240, 0.82);
+    --text-muted: rgba(203, 213, 225, 0.64);
+    --accent: #38bdf8;
+    --accent-soft: rgba(56, 189, 248, 0.18);
+    --divider: rgba(255, 255, 255, 0.10);
+}
+
+body.theme-dusk {
+    --card-bg: rgba(24, 22, 46, 0.68);
+    --card-border: rgba(255, 230, 204, 0.24);
+    --card-shadow-ambient: rgba(18, 8, 22, 0.36);
+    --specular-strong: 0.52;
+    --sheen-alpha: 0.13;
+    --text-primary: #fff9f2;
+    --text-secondary: rgba(255, 238, 222, 0.88);
+    --text-muted: rgba(255, 224, 198, 0.70);
+    --accent: #fbbf24;
+    --accent-soft: rgba(251, 191, 36, 0.20);
+}
+
+body.theme-day {
+    --card-bg: rgba(248, 252, 255, 0.76);
+    --card-border: rgba(255, 255, 255, 0.76);
+    --card-shadow-ambient: rgba(14, 38, 68, 0.16);
+    --specular-strong: 0.76;
+    --sheen-alpha: 0.16;
+    --text-primary: #0f172a;
+    --text-secondary: rgba(15, 23, 42, 0.82);
+    --text-muted: rgba(30, 41, 59, 0.64);
+    --accent: #0284c7;
+    --accent-soft: rgba(2, 132, 199, 0.14);
+    --divider: rgba(15, 23, 42, 0.10);
+}
+
+* {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+}
+
+html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #0a1226;
+    font-family: var(--font-stack);
+    user-select: none;
+    pointer-events: none;
+    -webkit-font-smoothing: antialiased;
+}
+
+#skyCanvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+/* Right-anchored HUD keeps the entire left desktop area completely clear for Windows icons */
+.hud-container {
+    position: fixed;
+    top: 26px;
+    right: 26px;
+    bottom: 64px;
+    width: 386px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    opacity: var(--hud-opacity);
+    transition: opacity 0.25s ease;
+}
+
+.glass-card {
+    position: relative;
+    overflow: hidden;
+    background: linear-gradient(var(--hud-shadow-angle), var(--hud-tint) 0%, transparent 55%), var(--card-bg);
+    border: 1px solid var(--card-border);
+    border-radius: 22px;
+    box-shadow:
+        var(--hud-shadow-x) var(--hud-shadow-y) 34px var(--card-shadow-ambient),
+        0 2px 10px rgba(0, 0, 0, 0.18),
+        inset 0 1px 0 rgba(255, 255, 255, 0.20);
+    padding: 16px 20px;
+    color: var(--text-primary);
+    transition: background 0.6s ease, border-color 0.6s ease, color 0.6s ease, box-shadow 0.4s ease;
+}
+
+/* Directional specular edge highlight facing the live 3D Sun / Moon */
+.glass-card::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.15px;
+    background: linear-gradient(
+        var(--hud-shadow-angle),
+        rgba(var(--celestial-light-rgb), calc(var(--specular-strong) * (0.45 + var(--celestial-intensity) * 0.55))) 0%,
+        rgba(var(--celestial-light-rgb), 0.12) 38%,
+        rgba(255, 255, 255, 0.04) 72%,
+        transparent 100%
+    );
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+}
+
+/* Subtle internal VisionOS atmospheric sheen along the lit side */
+.glass-card::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: linear-gradient(
+        var(--hud-shadow-angle),
+        rgba(var(--celestial-light-rgb), calc(var(--sheen-alpha) * var(--celestial-intensity))) 0%,
+        transparent 46%
+    );
+    pointer-events: none;
+}
+
+/* Header Card */
+.header-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.clock-row {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.clock-time {
+    font-size: 52px;
+    font-weight: 700;
+    line-height: 1;
+    letter-spacing: -1.5px;
+    font-variant-numeric: tabular-nums;
+}
+
+.clock-period {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.date-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.hijri-date {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+}
+
+.greg-date {
+    font-size: 13px;
+    color: var(--text-secondary);
+}
+
+.meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.location-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.location-chip svg {
+    width: 14px;
+    height: 14px;
+    color: var(--accent);
+}
+
+.moon-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--accent-soft);
+    color: var(--text-primary);
+}
+
+.status-badge {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 999px;
+}
+
+.status-badge.preview {
+    background: rgba(251, 191, 36, 0.25);
+    border: 1px solid rgba(251, 191, 36, 0.5);
+    color: #fef08a;
+}
+
+body.theme-day .status-badge.preview {
+    color: #92400e;
+    background: rgba(251, 191, 36, 0.30);
+}
+
+.status-badge.offline {
+    background: rgba(248, 113, 113, 0.24);
+    border: 1px solid rgba(248, 113, 113, 0.45);
+    color: #fecaca;
+}
+
+body.theme-day .status-badge.offline {
+    color: #991b1b;
+}
+
+/* Weather Card */
+.weather-card {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.weather-main {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.weather-primary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.weather-icon {
+    width: 48px;
+    height: 48px;
+    color: var(--text-primary);
+    flex-shrink: 0;
+}
+
+.weather-icon svg {
+    width: 100%;
+    height: 100%;
+}
+
+.temp-current {
+    font-size: 42px;
+    font-weight: 700;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.weather-details {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    text-align: end;
+}
+
+.weather-desc {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.weather-sub {
+    font-size: 12px;
+    color: var(--text-secondary);
+}
+
+.hourly-strip {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    gap: 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--divider);
+}
+
+.hour-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+}
+
+.h-time {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.h-icon {
+    width: 20px;
+    height: 20px;
+    color: var(--text-primary);
+}
+
+.h-icon svg {
+    width: 100%;
+    height: 100%;
+}
+
+.h-temp {
+    font-size: 12.5px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.h-pop {
+    font-size: 9.5px;
+    min-height: 11px;
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.weather-sync-footer {
+    font-size: 10.5px;
+    color: var(--text-muted);
+    text-align: center;
+    padding-top: 6px;
+    border-top: 1px solid var(--divider);
+    letter-spacing: 0.1px;
+}
+
+/* Prayer Times Card */
+.prayer-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin-top: auto;
+}
+
+.prayer-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.prayer-title {
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.next-prayer-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    background: var(--accent-soft);
+    border-radius: 14px;
+    padding: 10px 14px;
+    gap: 10px;
+}
+
+.next-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.next-label {
+    font-size: 11px;
+    color: var(--text-secondary);
+}
+
+.next-name {
+    font-size: 18px;
+    font-weight: 700;
+    color: var(--accent);
+}
+
+.countdown-timer {
+    font-size: 24px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.5px;
+    direction: ltr;
+}
+
+.progress-track {
+    width: 100%;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--divider);
+    overflow: hidden;
+}
+
+.progress-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--accent);
+    border-radius: 999px;
+    transition: width 0.5s ease;
+}
+
+.prayer-list {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px 12px;
+}
+
+.prayer-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 10px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid transparent;
+    font-size: 13.5px;
+}
+
+body.theme-day .prayer-row {
+    background: rgba(15, 23, 42, 0.04);
+}
+
+.prayer-row.is-next {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    font-weight: 700;
+}
+
+.prayer-row.is-past {
+    opacity: 0.58;
+}
+
+.p-name {
+    font-weight: 600;
+}
+
+.p-time {
+    font-variant-numeric: tabular-nums;
+    color: var(--text-secondary);
+    font-size: 12.5px;
+}
+
+.prayer-row.is-next .p-time {
+    color: var(--text-primary);
+}
+
+/* Active Post-Adhan Iqama Countdown (Emerald / Amber glass accent — zero live DWM blur) */
+.prayer-card.iqama-active .next-prayer-box {
+    background: linear-gradient(135deg, rgba(16, 185, 129, 0.24) 0%, rgba(245, 158, 11, 0.16) 100%);
+    border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.prayer-card.iqama-active .next-name {
+    color: #34d399;
+}
+
+.prayer-card.iqama-active .countdown-timer {
+    color: #fef3c7;
+}
+
+.prayer-card.iqama-active .progress-fill {
+    background: linear-gradient(90deg, #10b981 0%, #fbbf24 100%);
+}
+
+.prayer-card.iqama-active.iqama-now .next-prayer-box {
+    background: linear-gradient(135deg, rgba(245, 158, 11, 0.30) 0%, rgba(16, 185, 129, 0.22) 100%);
+    border-color: rgba(251, 191, 36, 0.65);
+}
+
+.prayer-card.iqama-active.iqama-now .next-name {
+    color: #fde68a;
+}
+
+body.theme-day .prayer-card.iqama-active .next-prayer-box {
+    background: linear-gradient(135deg, rgba(5, 150, 105, 0.16) 0%, rgba(217, 119, 6, 0.14) 100%);
+    border-color: rgba(5, 150, 105, 0.42);
+}
+
+body.theme-day .prayer-card.iqama-active .next-name {
+    color: #047857;
+}
+
+body.theme-day .prayer-card.iqama-active .countdown-timer {
+    color: #92400e;
+}
+
+body.theme-day .prayer-card.iqama-active.iqama-now .next-name {
+    color: #b45309;
+}
+
+.prayer-row.is-iqama {
+    background: rgba(16, 185, 129, 0.20);
+    border-color: #34d399;
+    font-weight: 700;
+}
+
+.prayer-row.is-iqama .p-time {
+    color: var(--text-primary);
+}
+
+body.theme-day .prayer-row.is-iqama {
+    background: rgba(5, 150, 105, 0.14);
+    border-color: #059669;
+}
+
+.prayer-empty {
+    grid-column: span 2;
+    text-align: center;
+    font-size: 13px;
+    color: var(--text-muted);
+    padding: 8px 0;
+}
+
+/* Responsive fallback for smaller 1366x768 screens */
+@media (max-height: 800px) {
+    .hud-container {
+        top: 16px;
+        bottom: 54px;
+        gap: 10px;
+        width: 360px;
+    }
+    .glass-card { padding: 12px 16px; }
+    .clock-time { font-size: 42px; }
+    .temp-current { font-size: 34px; }
+}

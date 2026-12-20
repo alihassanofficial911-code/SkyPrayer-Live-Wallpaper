@@ -1,0 +1,1654 @@
+import * as THREE from './lib/three.module.min.js';
+
+const FPS_CLEAR_INTERVAL_MS = 60000; // 1 frame / 60s on clear/mostly-clear skies (~0% GPU)
+const FPS_CLOUD_INTERVAL_MS = 250;   // 4 FPS for slow calm cloud drift
+const FPS_STORM_INTERVAL_MS = 66;    // 15 FPS for active rain / thunderstorm
+const TELEMETRY_INTERVAL_MS = 250;
+const CAMERA_FOV_DEG = 38;
+const CAMERA_Z = 12;
+
+const SKY_STOPS = [
+    { alt: -18, top: [5, 10, 26],    mid: [9, 18, 42],    hor: [15, 28, 58],   bright: 0.05 },
+    { alt: -12, top: [8, 14, 36],    mid: [18, 26, 58],   hor: [32, 38, 74],   bright: 0.10 },
+    { alt: -7,  top: [18, 28, 66],   mid: [48, 46, 86],   hor: [118, 76, 84],  bright: 0.22 },
+    { alt: -2,  top: [34, 56, 110],  mid: [108, 82, 114], hor: [212, 116, 78], bright: 0.38 },
+    { alt: 0,   top: [46, 80, 142],  mid: [148, 112, 128],hor: [246, 146, 82], bright: 0.50 },
+    { alt: 5,   top: [48, 104, 174], mid: [122, 160, 204],hor: [250, 198, 138],bright: 0.66 },
+    { alt: 16,  top: [28, 98, 186],  mid: [82, 154, 224], hor: [188, 222, 248],bright: 0.84 },
+    { alt: 45,  top: [16, 84, 176],  mid: [62, 142, 220], hor: [162, 212, 248],bright: 0.96 }
+];
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smoothstep = (e0, e1, x) => {
+    const t = clamp((x - e0) / Math.max(1e-6, e1 - e0), 0, 1);
+    return t * t * (3 - 2 * t);
+};
+
+function lerpRgb(c1, c2, t) {
+    return [lerp(c1[0], c2[0], t), lerp(c1[1], c2[1], t), lerp(c1[2], c2[2], t)];
+}
+
+function rgbToLinearVec(rgb, targetVec) {
+    targetVec.set(
+        THREE.MathUtils.clamp(rgb[0] / 255, 0, 1),
+        THREE.MathUtils.clamp(rgb[1] / 255, 0, 1),
+        THREE.MathUtils.clamp(rgb[2] / 255, 0, 1)
+    );
+    return targetVec;
+}
+
+function createRng(seed) {
+    let s = seed >>> 0;
+    return () => {
+        s = (s * 1664525 + 1013904223) >>> 0;
+        return s / 4294967296;
+    };
+}
+
+// Icon-safe open sky zone: X ∈ [34%, 66%], Y ∈ [16%, 52%]
+function projectCelestialToScreenPct(azDeg, altDeg) {
+    const azNorm = clamp((azDeg - 70) / 220, 0, 1);
+    const xPct = 34 + azNorm * 32;
+    const altClamped = clamp(altDeg, 0, 75);
+    const yNorm = Math.sin((altClamped * Math.PI) / 180) / Math.sin((75 * Math.PI) / 180);
+    const yPct = 52 - yNorm * 36;
+    return { xPct, yPct };
+}
+
+function computeSkyPalette(sunAltDeg, effectiveCloud, weatherCode, visibility, windSpeed) {
+    const clampedAlt = clamp(sunAltDeg, -18, 45);
+    let lo = SKY_STOPS[0];
+    let hi = SKY_STOPS[SKY_STOPS.length - 1];
+    for (let i = 0; i < SKY_STOPS.length - 1; i++) {
+        if (clampedAlt >= SKY_STOPS[i].alt && clampedAlt <= SKY_STOPS[i + 1].alt) {
+            lo = SKY_STOPS[i];
+            hi = SKY_STOPS[i + 1];
+            break;
+        }
+    }
+    const t = clamp((clampedAlt - lo.alt) / Math.max(0.001, hi.alt - lo.alt), 0, 1);
+    let top = lerpRgb(lo.top, hi.top, t);
+    let mid = lerpRgb(lo.mid, hi.mid, t);
+    let hor = lerpRgb(lo.hor, hi.hor, t);
+    let bright = lerp(lo.bright, hi.bright, t);
+
+    const isStorm = weatherCode >= 95 && weatherCode < 999;
+    const isRain = (weatherCode >= 51 && weatherCode <= 67) || (weatherCode >= 80 && weatherCode <= 82);
+    const isFog = weatherCode === 45 || weatherCode === 48 || visibility < 3500;
+    const isDust = weatherCode === 999 || (!isRain && !isStorm && !isFog && windSpeed > 28);
+
+    const overcast = clamp(
+        (effectiveCloud >= 15 ? (effectiveCloud - 10) / 90 : 0) * 0.56 +
+        (isRain ? 0.25 : 0) +
+        (isStorm ? 0.36 : 0) +
+        (isFog ? 0.24 : 0),
+        0,
+        1
+    );
+
+    if (overcast > 0.01) {
+        const ns = Math.max(0.14, bright);
+        const tTop = isStorm ? [18, 24, 36] : [86 * ns, 102 * ns, 124 * ns];
+        const tMid = isStorm ? [26, 34, 48] : [112 * ns, 126 * ns, 144 * ns];
+        const tHor = isStorm ? [36, 46, 62] : [138 * ns, 150 * ns, 166 * ns];
+        top = lerpRgb(top, tTop, overcast * 0.85);
+        mid = lerpRgb(mid, tMid, overcast * 0.80);
+        hor = lerpRgb(hor, tHor, overcast * 0.74);
+        bright *= lerp(1, 0.72, overcast);
+    }
+
+    if (isDust) {
+        const dustCol = bright > 0.35 ? [198, 160, 114] : [76, 58, 42];
+        top = lerpRgb(top, dustCol, 0.24);
+        mid = lerpRgb(mid, dustCol, 0.38);
+        hor = lerpRgb(hor, dustCol, 0.54);
+    }
+
+    return { top, mid, hor, bright, isStorm, isRain, isFog, isDust, overcast };
+}
+
+// =========================================================================
+// GLSL SHADERS
+// =========================================================================
+
+const FULLSCREEN_VERT = /* glsl */`
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+const SKY_DOME_FRAG = /* glsl */`
+precision highp float;
+
+varying vec2 vUv;
+
+uniform vec3 uSkyTop;
+uniform vec3 uSkyMid;
+uniform vec3 uSkyHoriz;
+uniform vec2 uSunUv;
+uniform vec2 uMoonUv;
+uniform vec2 uResolution;
+uniform float uSunAlt;
+uniform float uSunVisible;
+uniform float uMoonVisible;
+uniform float uMoonIllum;
+uniform float uCloudCover;
+uniform float uNightFactor;
+uniform float uVisibilityFog;
+uniform float uDustFactor;
+uniform float uLightning;
+uniform float uBright;
+
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+    float aspect = uResolution.x / max(1.0, uResolution.y);
+    float y = clamp(vUv.y, 0.0, 1.0);
+
+    // Rich Rayleigh-inspired vertical gradient with deep sapphire zenith depth
+    float midBand = smoothstep(0.0, 0.46, y);
+    float topBand = smoothstep(0.24, 1.0, y);
+    vec3 col = mix(uSkyHoriz, uSkyMid, pow(max(midBand, 0.0), 0.72));
+    col = mix(col, uSkyTop, pow(max(topBand, 0.0), 0.88));
+
+    // Aspect-corrected vector from Sun
+    vec2 sunDelta = vUv - uSunUv;
+    sunDelta.x *= aspect;
+    float sunDist = length(sunDelta);
+
+    // Mie forward scattering solar aureole & twilight horizon glow
+    float lowSun = 1.0 - smoothstep(-2.0, 20.0, uSunAlt);
+    float cloudAtten = 1.0 - clamp(uCloudCover / 120.0, 0.0, 0.62);
+    float sunPresence = smoothstep(-14.0, -1.0, uSunAlt);
+
+    vec3 mieWarm = vec3(1.0, 0.58, 0.24);
+    vec3 mieDay = vec3(1.0, 0.94, 0.82);
+    vec3 mieColor = mix(mieDay, mieWarm, lowSun);
+
+    float wideMie = exp(-sunDist * 2.0) * (0.20 + 0.34 * lowSun) * sunPresence * cloudAtten;
+    float tightMie = exp(-sunDist * 6.8) * (0.22 + 0.22 * lowSun) * uSunVisible * cloudAtten;
+    col += mieColor * (wideMie + tightMie * 0.68);
+
+    // Horizon twilight belt around solar azimuth during dawn/dusk
+    float horizBelt = exp(-pow(max(y * 3.0, 0.0), 1.40)) * smoothstep(-13.0, -2.0, uSunAlt) * (1.0 - smoothstep(4.0, 18.0, uSunAlt));
+    float azFocus = exp(-abs(vUv.x - uSunUv.x) * 1.35);
+    col += vec3(0.95, 0.44, 0.20) * horizBelt * (0.14 + 0.24 * azFocus) * cloudAtten;
+
+    // Wide cinematic moonlight atmospheric scatter glow fading smoothly into deep zenith sky
+    if (uMoonVisible > 0.01 && uNightFactor > 0.05) {
+        vec2 moonDelta = vUv - uMoonUv;
+        moonDelta.x *= aspect;
+        float moonDist = length(moonDelta);
+        float cloudBoost = 1.0 + 0.45 * clamp(uCloudCover / 100.0, 0.0, 1.0);
+
+        float canopyGlow = exp(-moonDist * 1.45) * (0.14 + 0.16 * uMoonIllum) * uMoonVisible * uNightFactor;
+        float mieMoon = exp(-moonDist * 4.2) * uMoonIllum * uMoonVisible * uNightFactor * 0.22 * cloudBoost;
+        col += vec3(0.32, 0.45, 0.70) * canopyGlow * 0.72;
+        col += vec3(0.62, 0.76, 0.96) * mieMoon;
+    }
+
+    // Natural horizon airglow / aerial-perspective depth gradient (bottom 25% of sky)
+    float airglowBand = smoothstep(0.28, 0.0, y);
+    float airglowCurve = pow(max(airglowBand, 0.0), 1.65);
+    vec3 nightAirglow = vec3(0.08, 0.13, 0.22) * (0.65 + 0.45 * clamp(uCloudCover / 100.0, 0.0, 1.0));
+    col += nightAirglow * airglowCurve * uNightFactor;
+
+    // Subtle aerial-perspective depth lift during daytime & golden hour
+    vec3 dayLift = mix(vec3(0.10, 0.16, 0.24), vec3(0.20, 0.12, 0.06), lowSun);
+    float dayBand = smoothstep(0.26, 0.0, y);
+    col += dayLift * pow(max(dayBand, 0.0), 1.9) * (1.0 - uNightFactor) * 0.32;
+
+    // Low-altitude mist/fog & warm dust veil
+    float lowVeil = 1.0 - smoothstep(0.0, 0.68, y);
+    vec3 fogCol = mix(vec3(0.16, 0.21, 0.30), vec3(0.76, 0.80, 0.85), clamp(uBright, 0.0, 1.0));
+    col = mix(col, fogCol, uVisibilityFog * lowVeil * 0.58);
+
+    vec3 dustCol = mix(vec3(0.32, 0.24, 0.18), vec3(0.80, 0.65, 0.46), clamp(uBright, 0.0, 1.0));
+    col = mix(col, dustCol, uDustFactor * (0.28 + 0.42 * lowVeil));
+
+    // Thunderstorm subtle sky flash
+    col += vec3(0.72, 0.82, 1.0) * uLightning * 0.32 * (0.35 + 0.65 * smoothstep(0.1, 0.9, y));
+
+    // Interleaved dithering eliminates 8-bit banding on smooth 4K sky gradients
+    float dither = (hash12(gl_FragCoord.xy) - 0.5) / 255.0;
+    col = clamp(col + dither, 0.0, 1.0);
+
+    gl_FragColor = vec4(col, 1.0);
+}
+`;
+
+const STARS_VERT = /* glsl */`
+attribute float aHero;
+attribute float aMag;
+attribute float aSize;
+attribute vec3 aColor;
+attribute float aPhase;
+attribute float aSpeed;
+
+uniform float uTime;
+uniform float uPixelRatio;
+uniform float uNightVisibility;
+uniform float uCloudMask;
+uniform float uMoonIllum;
+uniform float uGlobalMoonContrast;
+uniform vec2 uMoonUv;
+uniform float uMoonExcludeActive;
+uniform vec2 uResolution;
+
+varying vec3 vColor;
+varying float vAlpha;
+varying float vHero;
+varying float vCoreRadius;
+
+void main() {
+    vec2 uv = position.xy * 0.5 + 0.5;
+    float aspect = uResolution.x / max(1.0, uResolution.y);
+
+    // Visible across upper 70% of sky, fading smoothly into the horizon airglow band
+    float horizonMask = smoothstep(0.28, 0.54, uv.y);
+
+    // Spatial radial moonlight falloff: stars dim near the Moon's glare, crisp across dark rest of sky
+    vec2 md = uv - uMoonUv;
+    md.x *= aspect;
+    float moonDist = length(md);
+    float glareRadius = mix(0.14, 0.36, clamp(uMoonIllum, 0.0, 1.0));
+    float moonRadialMask = uMoonExcludeActive > 0.5
+        ? smoothstep(0.08, glareRadius, moonDist)
+        : 1.0;
+
+    // Slow organic dual-sine atmospheric scintillation
+    float twinkle = 0.78 + 0.14 * sin(uTime * aSpeed + aPhase) + 0.08 * sin(uTime * aSpeed * 1.9 + aPhase * 2.3);
+    vAlpha = aMag * horizonMask * moonRadialMask * uNightVisibility * uCloudMask * uGlobalMoonContrast * twinkle;
+    vColor = aColor;
+    vHero = aHero;
+
+    // Render into a padded point sprite so sub-pixel 0.6-1.1px stars stay smooth & alias-free at 4K
+    float spritePx = aHero > 0.5 ? max(7.0, aSize * 4.2) : max(3.6, aSize * 3.0);
+    gl_PointSize = spritePx * uPixelRatio;
+    vCoreRadius = clamp(aSize / spritePx, 0.12, 0.45);
+
+    gl_Position = vec4(position.xy, 0.0, 1.0);
+}
+`;
+
+const STARS_FRAG = /* glsl */`
+precision highp float;
+varying vec3 vColor;
+varying float vAlpha;
+varying float vHero;
+varying float vCoreRadius;
+
+void main() {
+    if (vAlpha < 0.008) discard;
+    vec2 p = gl_PointCoord - 0.5;
+    float r = length(p);
+    if (r > 0.5) discard;
+
+    // Crisp Gaussian stellar core
+    float normR = r / max(0.04, vCoreRadius);
+    float core = exp(-normR * normR * 2.3);
+
+    // Subtle soft atmospheric halo + delicate 4-point diffraction glint on hero stars only
+    float halo = exp(-r * 7.5) * (vHero > 0.5 ? 0.36 : 0.14);
+    float glint = 0.0;
+    if (vHero > 0.5) {
+        float crossX = exp(-abs(p.y) * 24.0) * exp(-abs(p.x) * 4.2);
+        float crossY = exp(-abs(p.x) * 24.0) * exp(-abs(p.y) * 4.2);
+        glint = (crossX + crossY) * 0.24;
+    }
+
+    float intensity = clamp(core + halo + glint, 0.0, 1.25);
+    float edgeFade = 1.0 - smoothstep(0.38, 0.50, r);
+    gl_FragColor = vec4(vColor * intensity, intensity * vAlpha * edgeFade);
+}
+`;
+
+const MOON_HALO_VERT = /* glsl */`
+varying vec2 vUv;
+void main() {
+    vUv = uv;
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const MOON_HALO_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+
+uniform float uOpacity;
+uniform float uIllum;
+uniform float uCloudScatter;
+uniform float uDiscUvRadius;
+
+void main() {
+    vec2 p = vUv - 0.5;
+    float r = length(p) * 2.0; // 0 center .. 1 edge
+    if (r > 1.0) discard;
+
+    // Fresnel limb rim glow + soft volumetric moonlight scatter that expands gently with clouds
+    float edgeMask = 1.0 - smoothstep(0.75, 1.0, r);
+    float rim = exp(-abs(r - uDiscUvRadius) * 18.0) * 0.28;
+    float innerHalo = exp(-pow(max(r / max(0.08, uDiscUvRadius * 1.45), 0.0), 1.6)) * 0.22;
+    float cloudBloom = exp(-r * (2.6 - 0.9 * uCloudScatter)) * (0.06 + 0.16 * uCloudScatter);
+
+    vec3 haloCol = mix(vec3(0.70, 0.80, 0.96), vec3(0.84, 0.90, 1.0), smoothstep(0.0, 0.6, 1.0 - r));
+    float intensity = (rim + innerHalo + cloudBloom) * edgeMask * uOpacity * (0.28 + 0.72 * uIllum);
+
+    gl_FragColor = vec4(haloCol * intensity, intensity);
+}
+`;
+
+const SUN_SURFACE_VERT = /* glsl */`
+varying vec3 vNormalObj;
+varying vec3 vNormalView;
+varying vec3 vViewPos;
+
+void main() {
+    vNormalObj = normalize(position);
+    vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+    vViewPos = -mvPos.xyz;
+    vNormalView = normalize(normalMatrix * normal);
+    gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+const SUN_SURFACE_FRAG = /* glsl */`
+precision highp float;
+
+varying vec3 vNormalObj;
+varying vec3 vNormalView;
+varying vec3 vViewPos;
+
+uniform float uTime;
+uniform float uWarmth;     // 1.0 near horizon amber-gold, 0.0 midday white-gold
+uniform float uCloudCover; // 0..100
+uniform float uOpacity;
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float vnoise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+
+    float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+
+    float nx00 = mix(n000, n100, f.x);
+    float nx10 = mix(n010, n110, f.x);
+    float nx01 = mix(n001, n101, f.x);
+    float nx11 = mix(n011, n111, f.x);
+
+    float nxy0 = mix(nx00, nx10, f.y);
+    float nxy1 = mix(nx01, nx11, f.y);
+    return mix(nxy0, nxy1, f.z);
+}
+
+float fbm3(vec3 p) {
+    float v = 0.0;
+    float amp = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += amp * vnoise3(p);
+        p *= 2.08;
+        amp *= 0.5;
+    }
+    return v;
+}
+
+void main() {
+    vec3 n = normalize(vNormalView);
+    vec3 v = normalize(vViewPos);
+    float ndotv = clamp(dot(n, v), 0.0, 1.0);
+
+    // Subtle animated solar granulation plasma
+    vec3 sp = vNormalObj * 4.2 + vec3(uTime * 0.07, -uTime * 0.045, uTime * 0.03);
+    float gran = fbm3(sp);
+    float fine = fbm3(sp * 2.2 - vec3(0.0, uTime * 0.06, uTime * 0.04));
+    float plasma = gran * 0.65 + fine * 0.35;
+
+    // Physical limb darkening
+    float limb = pow(max(ndotv, 0.0), 0.42);
+    float edgeSoft = smoothstep(0.0, 0.14, ndotv);
+
+    vec3 dayCore = vec3(1.0, 0.98, 0.90);
+    vec3 dayEdge = vec3(1.0, 0.78, 0.40);
+    vec3 lowCore = vec3(1.0, 0.84, 0.52);
+    vec3 lowEdge = vec3(0.96, 0.38, 0.14);
+
+    vec3 coreCol = mix(dayCore, lowCore, uWarmth);
+    vec3 edgeCol = mix(dayEdge, lowEdge, uWarmth);
+
+    vec3 col = mix(edgeCol, coreCol, limb * (0.82 + 0.30 * plasma));
+    // Soften direct disk through clouds
+    float cloudSoft = 1.0 - clamp(uCloudCover / 135.0, 0.0, 0.60);
+    col = mix(col, vec3(0.96, 0.93, 0.88), clamp((uCloudCover - 25.0) / 110.0, 0.0, 0.48));
+
+    float alpha = edgeSoft * uOpacity * cloudSoft;
+    gl_FragColor = vec4(col, alpha);
+}
+`;
+
+const SUN_CORONA_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+
+uniform float uTime;
+uniform float uWarmth;
+uniform float uCloudCover;
+uniform float uOpacity;
+
+void main() {
+    vec2 p = vUv - 0.5;
+    float r = length(p) * 2.0;
+    if (r > 1.0) discard;
+
+    float angle = atan(p.y, p.x);
+    float edgeMask = 1.0 - smoothstep(0.72, 1.0, r);
+
+    // Subtle cinematic rotating god-rays
+    float rayA = sin(angle * 7.0 + uTime * 0.09) * 0.5 + 0.5;
+    float rayB = sin(angle * 13.0 - uTime * 0.06) * 0.5 + 0.5;
+    float rays = pow(max(rayA * 0.55 + rayB * 0.45, 0.0), 2.6);
+
+    float cloudSpread = clamp(uCloudCover / 100.0, 0.0, 1.0);
+    float innerCorona = exp(-r * 6.8) * (0.62 - 0.28 * cloudSpread);
+    float midBloom = exp(-r * (2.9 - 0.85 * cloudSpread)) * (0.34 + 0.14 * cloudSpread);
+    float godRays = exp(-r * 2.35) * rays * 0.14 * (1.0 - 0.72 * cloudSpread);
+
+    vec3 dayGlow = vec3(1.0, 0.92, 0.72);
+    vec3 warmGlow = vec3(1.0, 0.56, 0.20);
+    vec3 glowCol = mix(dayGlow, warmGlow, uWarmth);
+
+    float intensity = (innerCorona + midBloom + godRays) * edgeMask * uOpacity;
+    gl_FragColor = vec4(glowCol * intensity, intensity);
+}
+`;
+
+const VOLUMETRIC_CLOUDS_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+
+uniform float uTime;
+uniform float uWind;
+uniform vec2 uResolution;
+uniform vec2 uLightUv;
+uniform float uLightStrength;
+uniform vec3 uLightColor;
+uniform vec3 uCloudLit;
+uniform vec3 uCloudShadow;
+uniform float uCoverLow;
+uniform float uCoverMid;
+uniform float uCoverHigh;
+uniform float uCoverTotal;
+uniform float uWispyMode;
+uniform float uWispyOpacity;
+uniform float uVisibilityFog;
+uniform float uDustFactor;
+uniform float uStormFactor;
+uniform float uLightning;
+uniform float uBright;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(234.34, 435.345));
+    p += dot(p, p + 34.23);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.54;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 3; i++) {
+        v += a * vnoise(p);
+        p = rot * p * 2.05;
+        a *= 0.48;
+    }
+    return v;
+}
+
+float cloudDeck(vec2 p, float coverage, float softness) {
+    if (coverage < 0.02) return 0.0;
+    float n = fbm3(p);
+    float thresh = mix(0.75, 0.22, clamp(coverage, 0.0, 1.0));
+    return smoothstep(thresh, thresh + softness, n);
+}
+
+void main() {
+    float aspect = uResolution.x / max(1.0, uResolution.y);
+    float y = clamp(vUv.y, 0.0, 1.0);
+
+    // Perspective sky plane mapping so clouds naturally recede toward the horizon
+    float skyY = y + 0.23;
+    vec2 skyP = vec2((vUv.x - 0.5) * aspect / skyY, 1.0 / skyY);
+    float windDrift = uTime * (0.009 + clamp(uWind, 2.0, 45.0) * 0.00075);
+
+    float horizFade = smoothstep(0.03, 0.24, y);
+    vec2 toLight = uLightUv - vUv;
+    toLight.x *= aspect;
+    float lightDist = length(toLight);
+
+    float forward = pow(max(1.0 - clamp(lightDist * 1.48, 0.0, 1.0), 0.0), 2.8) * uLightStrength;
+    // Analytical vertical/directional gradient replaces expensive multi-tap offset sampling
+    float litHeightBias = clamp(0.32 + 0.45 * y + 0.28 * forward, 0.0, 1.0);
+
+    vec3 col = vec3(0.0);
+    float alpha = 0.0;
+
+    if (uWispyMode > 0.5) {
+        // Tier 2 (5%–15%): single 3-octave pass for delicate high-altitude wispy cirrus streaks
+        float cStr = fbm3(skyP * vec2(0.85, 3.10) + vec2(windDrift * 0.36, 0.2));
+        float filament = smoothstep(0.58, 0.88, cStr);
+        float aW = filament * uWispyOpacity * horizFade;
+        if (aW > 0.004) {
+            col = mix(uCloudShadow, uCloudLit, 0.78) + uLightColor * forward * 0.62;
+            alpha = aW;
+        }
+    } else {
+        // Tier 3 (>=15% or rain/storm): sleek 3-octave multi-deck clouds with single-pass analytical lighting
+        float dHigh = cloudDeck(skyP * vec2(0.95, 2.55) + vec2(windDrift * 0.38, 0.0), uCoverHigh, 0.34);
+        float dMid = cloudDeck(skyP * 1.42 + vec2(windDrift * 0.68, 1.7), uCoverMid, 0.28);
+        float dLow = cloudDeck(skyP * 1.88 + vec2(windDrift * 1.05, 4.3), uCoverLow, 0.25);
+
+        // Single-pass analytical optical shading & Beer-Lambert silver-lining rims
+        float shadowMid = clamp(mix(0.82, 0.28, dMid) * (0.72 + 0.28 * litHeightBias), 0.0, 1.0);
+        float shadowLow = clamp(mix(0.76, 0.20, dLow) * (0.65 + 0.35 * litHeightBias), 0.0, 1.0);
+        float edgeTrans = 1.0 - smoothstep(0.30, 0.92, dLow * 0.7 + dMid * 0.5);
+        float silverRim = forward * (0.35 + 0.95 * edgeTrans) * 1.25;
+
+        // Composite High -> Mid -> Low
+        if (dHigh > 0.01) {
+            float aH = dHigh * 0.28 * horizFade;
+            vec3 cH = mix(uCloudShadow, uCloudLit, 0.74) + uLightColor * forward * 0.48;
+            col = mix(col, cH, aH);
+            alpha = max(alpha, aH);
+        }
+
+        if (dMid > 0.01) {
+            float aM = dMid * (0.50 + 0.18 * uStormFactor) * horizFade;
+            vec3 cM = mix(uCloudShadow, uCloudLit, shadowMid) + uLightColor * silverRim * 0.58;
+            col = mix(col, cM, aM);
+            alpha = 1.0 - (1.0 - alpha) * (1.0 - aM);
+        }
+
+        if (dLow > 0.01) {
+            float aL = dLow * (0.68 + 0.22 * uStormFactor) * horizFade;
+            vec3 darkUnder = uCloudShadow * (1.0 - 0.42 * uStormFactor);
+            vec3 cL = mix(darkUnder, uCloudLit, shadowLow);
+            cL += uLightColor * silverRim * 0.82;
+            cL += vec3(0.78, 0.88, 1.0) * uLightning * (0.55 + 0.45 * dLow);
+            col = mix(col, cL, aL);
+            alpha = 1.0 - (1.0 - alpha) * (1.0 - aL);
+        }
+    }
+
+    // Subtle visibility fog banks hugging lower half of screen
+    if (uVisibilityFog > 0.01) {
+        float fogBand = (1.0 - smoothstep(0.0, 0.58, y));
+        float fogNoise = fbm(vec2(vUv.x * 3.0 + windDrift * 0.5, vUv.y * 4.5));
+        float aFog = uVisibilityFog * fogBand * (0.28 + 0.28 * fogNoise);
+        vec3 cFog = mix(vec3(0.18, 0.22, 0.30), vec3(0.80, 0.84, 0.89), clamp(uBright, 0.0, 1.0));
+        col = mix(col, cFog, clamp(aFog, 0.0, 0.75));
+        alpha = 1.0 - (1.0 - alpha) * (1.0 - clamp(aFog, 0.0, 0.75));
+    }
+
+    // Subtle warm dust wisps when windy/dusty
+    if (uDustFactor > 0.01) {
+        float dustBand = (1.0 - smoothstep(0.0, 0.72, y));
+        float dn = fbm(vec2(vUv.x * 2.5 - windDrift * 1.4, vUv.y * 3.0));
+        float aDust = uDustFactor * dustBand * (0.14 + 0.22 * dn);
+        vec3 cDust = mix(vec3(0.36, 0.28, 0.20), vec3(0.84, 0.68, 0.46), clamp(uBright, 0.0, 1.0));
+        col = mix(col, cDust, aDust);
+        alpha = 1.0 - (1.0 - alpha) * (1.0 - aDust);
+    }
+
+    if (alpha < 0.005) discard;
+    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+}
+`;
+
+const RAIN_VERT = /* glsl */`
+attribute float aSeed;
+attribute float aTail;
+attribute float aSpeed;
+
+uniform float uTime;
+uniform float uSlant;
+uniform float uLength;
+uniform float uIntensity;
+
+varying float vAlpha;
+
+void main() {
+    float xBase = fract(aSeed * 17.31);
+    float yStart = fract(aSeed * 91.73 - uTime * aSpeed);
+    float x = fract(xBase + (1.0 - yStart) * uSlant);
+    float y = yStart;
+
+    // Offset tail end
+    x += aTail * uSlant * uLength;
+    y += aTail * uLength;
+
+    vAlpha = (1.0 - aTail) * uIntensity * smoothstep(0.0, 0.08, y) * smoothstep(1.0, 0.90, y);
+    gl_Position = vec4(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+const RAIN_FRAG = /* glsl */`
+precision highp float;
+uniform vec3 uColor;
+varying float vAlpha;
+void main() {
+    if (vAlpha < 0.01) discard;
+    gl_FragColor = vec4(uColor, vAlpha);
+}
+`;
+
+const DUST_VERT = /* glsl */`
+attribute float aSeed;
+attribute float aSize;
+
+uniform float uTime;
+uniform float uPixelRatio;
+uniform float uOpacity;
+
+varying float vAlpha;
+
+void main() {
+    float x = fract(aSeed * 23.17 + uTime * (0.045 + fract(aSeed * 7.1) * 0.055));
+    float y = fract(aSeed * 67.41 + sin(uTime * 0.4 + aSeed * 19.0) * 0.018);
+    vAlpha = uOpacity * (0.45 + 0.55 * sin(uTime * 1.2 + aSeed * 40.0));
+    gl_Position = vec4(x * 2.0 - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
+    gl_PointSize = max(1.2, aSize * uPixelRatio);
+}
+`;
+
+const DUST_FRAG = /* glsl */`
+precision highp float;
+uniform vec3 uColor;
+varying float vAlpha;
+void main() {
+    vec2 p = gl_PointCoord - 0.5;
+    float r = length(p) * 2.0;
+    if (r > 1.0) discard;
+    float a = pow(max(1.0 - r, 0.0), 1.8) * vAlpha;
+    gl_FragColor = vec4(uColor, a);
+}
+`;
+
+// =========================================================================
+// ENGINE STATE & RUNTIME
+// =========================================================================
+
+let canvas = null;
+let renderer = null;
+let scene = null;
+let camera = null;
+let initialized = false;
+
+let width = 1920;
+let height = 1080;
+let halfH = 4.13;
+let halfW = 7.34;
+let pixelRatio = 1;
+
+let renderTimerId = null;
+let lastFrameTs = 0;
+let lastTelemetryTs = 0;
+let animTime = 0;
+let isPaused = false;
+let contextLost = false;
+let onSceneUpdateCb = null;
+
+let skyMesh = null;
+let starsPoints = null;
+let sunGroup = null;
+let sunMesh = null;
+let sunCoronaMesh = null;
+let moonGroup = null;
+let moonMesh = null;
+let moonHaloMesh = null;
+let moonSunLight = null;
+let moonEarthLight = null;
+let moonAmbientLight = null;
+let cloudMesh = null;
+let rainLines = null;
+let dustPoints = null;
+
+let lightningStrength = 0;
+let nextLightningAt = 6;
+let forceTelemetry = true;
+let currentFrameIntervalMs = FPS_CLEAR_INTERVAL_MS;
+
+let state = {
+    lat: 30.0444,
+    lon: 31.2357,
+    cloudCover: 5,
+    cloudCoverLow: 0,
+    cloudCoverMid: 0,
+    cloudCoverHigh: 5,
+    visibility: 23000,
+    precipitation: 0,
+    rain: 0,
+    weatherCode: 1,
+    windSpeed: 8,
+    preview: null
+};
+
+const tmpTop = new THREE.Vector3();
+const tmpMid = new THREE.Vector3();
+const tmpHor = new THREE.Vector3();
+const tmpLit = new THREE.Vector3();
+const tmpShadow = new THREE.Vector3();
+const tmpLightCol = new THREE.Vector3();
+
+function updateFrustumMetrics() {
+    width = Math.max(320, window.innerWidth || 1920);
+    height = Math.max(200, window.innerHeight || 1080);
+    // Cap WebGL backbuffer width strictly to 1280px (native 4K HTML/CSS HUD remains razor-sharp)
+    const targetScale = Math.min(window.devicePixelRatio || 1, 1280 / Math.max(width, 1));
+    pixelRatio = Math.max(0.5, targetScale);
+    const aspect = width / height;
+
+    if (camera) {
+        camera.aspect = aspect;
+        camera.updateProjectionMatrix();
+    }
+    if (renderer) {
+        renderer.setPixelRatio(pixelRatio);
+        renderer.setSize(width, height, false);
+    }
+
+    halfH = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV_DEG * 0.5)) * CAMERA_Z;
+    halfW = halfH * aspect;
+
+    // Rescale celestial spheres proportionally to viewport height
+    if (moonGroup && moonMesh && moonHaloMesh) {
+        const moonScale = halfH / 4.13;
+        moonGroup.scale.setScalar(moonScale);
+    }
+    if (sunGroup && sunMesh && sunCoronaMesh) {
+        const sunScale = halfH / 4.13;
+        sunGroup.scale.setScalar(sunScale);
+    }
+    if (skyMesh) {
+        skyMesh.material.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
+    }
+    if (starsPoints) {
+        starsPoints.material.uniforms.uPixelRatio.value = pixelRatio;
+        starsPoints.material.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
+    }
+    if (cloudMesh) {
+        cloudMesh.material.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
+    }
+    if (dustPoints) {
+        dustPoints.material.uniforms.uPixelRatio.value = pixelRatio;
+    }
+}
+
+function uvToWorld(uvX, uvY) {
+    return {
+        x: (uvX * 2 - 1) * halfW,
+        y: (uvY * 2 - 1) * halfH
+    };
+}
+
+function buildStars() {
+    const rng = createRng(20261219);
+    const count = 64; // 12 brighter hero stars + 52 delicate background stars
+    const positions = new Float32Array(count * 3);
+    const heroes = new Float32Array(count);
+    const mags = new Float32Array(count);
+    const sizes = new Float32Array(count);
+    const colors = new Float32Array(count * 3);
+    const phases = new Float32Array(count);
+    const speeds = new Float32Array(count);
+
+    const palette = [
+        [0.82, 0.91, 1.00], // pale blue-white (B/A stars)
+        [0.97, 0.98, 1.00], // pure crisp white
+        [1.00, 0.93, 0.80]  // faint warm gold (G/K stars)
+    ];
+
+    for (let i = 0; i < count; i++) {
+        const isHero = i < 12;
+        // Upper 70% of sky (uvY ∈ [0.30, 0.97]) weighted gracefully higher
+        const uvX = 0.03 + rng() * 0.94;
+        const uvY = isHero
+            ? (0.42 + Math.pow(rng(), 0.78) * 0.54)
+            : (0.30 + Math.pow(rng(), 0.72) * 0.67);
+
+        positions[i * 3] = uvX * 2 - 1;
+        positions[i * 3 + 1] = uvY * 2 - 1;
+        positions[i * 3 + 2] = 0;
+
+        heroes[i] = isHero ? 1.0 : 0.0;
+        mags[i] = isHero ? (0.78 + rng() * 0.20) : (0.32 + rng() * 0.34);
+        sizes[i] = isHero ? (1.30 + rng() * 0.70) : (0.60 + rng() * 0.50);
+
+        const col = isHero
+            ? palette[i % palette.length]
+            : palette[rng() < 0.55 ? 1 : (rng() < 0.75 ? 0 : 2)];
+        colors[i * 3] = col[0];
+        colors[i * 3 + 1] = col[1];
+        colors[i * 3 + 2] = col[2];
+
+        phases[i] = rng() * Math.PI * 2;
+        speeds[i] = isHero ? (0.35 + rng() * 0.55) : (0.45 + rng() * 0.85);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aHero', new THREE.BufferAttribute(heroes, 1));
+    geo.setAttribute('aMag', new THREE.BufferAttribute(mags, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+
+    const mat = new THREE.ShaderMaterial({
+        vertexShader: STARS_VERT,
+        fragmentShader: STARS_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uPixelRatio: { value: pixelRatio },
+            uNightVisibility: { value: 0 },
+            uCloudMask: { value: 1 },
+            uMoonIllum: { value: 0.5 },
+            uGlobalMoonContrast: { value: 1 },
+            uMoonUv: { value: new THREE.Vector2(0.5, 0.7) },
+            uMoonExcludeActive: { value: 0 },
+            uResolution: { value: new THREE.Vector2(width, height) }
+        }
+    });
+
+    const pts = new THREE.Points(geo, mat);
+    pts.renderOrder = 1;
+    pts.frustumCulled = false;
+    return pts;
+}
+
+function buildRain() {
+    const rng = createRng(998877);
+    const count = 220;
+    const positions = new Float32Array(count * 2 * 3);
+    const seeds = new Float32Array(count * 2);
+    const tails = new Float32Array(count * 2);
+    const speeds = new Float32Array(count * 2);
+
+    for (let i = 0; i < count; i++) {
+        const s = rng();
+        const spd = 0.78 + rng() * 0.62;
+        for (let k = 0; k < 2; k++) {
+            const idx = i * 2 + k;
+            positions[idx * 3] = 0;
+            positions[idx * 3 + 1] = 0;
+            positions[idx * 3 + 2] = 0;
+            seeds[idx] = s;
+            tails[idx] = k;
+            speeds[idx] = spd;
+        }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    geo.setAttribute('aTail', new THREE.BufferAttribute(tails, 1));
+    geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+
+    const mat = new THREE.ShaderMaterial({
+        vertexShader: RAIN_VERT,
+        fragmentShader: RAIN_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uSlant: { value: 0.14 },
+            uLength: { value: 0.048 },
+            uIntensity: { value: 0.45 },
+            uColor: { value: new THREE.Vector3(0.76, 0.85, 0.96) }
+        }
+    });
+
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.renderOrder = 5;
+    lines.frustumCulled = false;
+    lines.visible = false;
+    return lines;
+}
+
+function buildDust() {
+    const rng = createRng(445566);
+    const count = 90;
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count);
+    const sizes = new Float32Array(count);
+
+    for (let i = 0; i < count; i++) {
+        seeds[i] = rng();
+        sizes[i] = 1.6 + rng() * 2.8;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 1));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+
+    const mat = new THREE.ShaderMaterial({
+        vertexShader: DUST_VERT,
+        fragmentShader: DUST_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uPixelRatio: { value: pixelRatio },
+            uOpacity: { value: 0.25 },
+            uColor: { value: new THREE.Vector3(0.86, 0.72, 0.50) }
+        }
+    });
+
+    const pts = new THREE.Points(geo, mat);
+    pts.renderOrder = 5;
+    pts.frustumCulled = false;
+    pts.visible = false;
+    return pts;
+}
+
+function initThree() {
+    if (initialized) return true;
+    canvas = document.getElementById('skyCanvas');
+    if (!canvas) return false;
+
+    try {
+        renderer = new THREE.WebGLRenderer({
+            canvas,
+            antialias: false,
+            alpha: false,
+            powerPreference: 'low-power',
+            stencil: false,
+            depth: true,
+            preserveDrawingBuffer: false
+        });
+    } catch (err) {
+        return false;
+    }
+
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 16 / 9, 0.1, 100);
+    camera.position.set(0, 0, CAMERA_Z);
+
+    // Layer 0: Rayleigh + Mie Atmospheric Sky Dome
+    const skyGeo = new THREE.PlaneGeometry(2, 2);
+    const skyMat = new THREE.ShaderMaterial({
+        vertexShader: FULLSCREEN_VERT,
+        fragmentShader: SKY_DOME_FRAG,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        uniforms: {
+            uSkyTop: { value: new THREE.Vector3(0.02, 0.04, 0.10) },
+            uSkyMid: { value: new THREE.Vector3(0.04, 0.07, 0.16) },
+            uSkyHoriz: { value: new THREE.Vector3(0.06, 0.11, 0.23) },
+            uSunUv: { value: new THREE.Vector2(0.5, 0.7) },
+            uMoonUv: { value: new THREE.Vector2(0.5, 0.7) },
+            uResolution: { value: new THREE.Vector2(width, height) },
+            uSunAlt: { value: -20 },
+            uSunVisible: { value: 0 },
+            uMoonVisible: { value: 0 },
+            uMoonIllum: { value: 0.5 },
+            uCloudCover: { value: 0 },
+            uNightFactor: { value: 1 },
+            uVisibilityFog: { value: 0 },
+            uDustFactor: { value: 0 },
+            uLightning: { value: 0 },
+            uBright: { value: 0.05 }
+        }
+    });
+    skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    skyMesh.renderOrder = 0;
+    skyMesh.frustumCulled = false;
+    scene.add(skyMesh);
+
+    // Layer 1: Realistic City Pinpoint Stars
+    starsPoints = buildStars();
+    scene.add(starsPoints);
+
+    // Layer 2 & 3: 3D Sun Group (Corona Plane behind + Animated Granulation Sphere)
+    sunGroup = new THREE.Group();
+    const sunRadius = 4.13 * 0.105;
+
+    const sunCoronaGeo = new THREE.PlaneGeometry(sunRadius * 11.5, sunRadius * 11.5);
+    const sunCoronaMat = new THREE.ShaderMaterial({
+        vertexShader: MOON_HALO_VERT,
+        fragmentShader: SUN_CORONA_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uWarmth: { value: 0.2 },
+            uCloudCover: { value: 0 },
+            uOpacity: { value: 1 }
+        }
+    });
+    sunCoronaMesh = new THREE.Mesh(sunCoronaGeo, sunCoronaMat);
+    sunCoronaMesh.position.z = -0.35;
+    sunCoronaMesh.renderOrder = 2;
+    sunGroup.add(sunCoronaMesh);
+
+    const sunGeo = new THREE.SphereGeometry(sunRadius, 64, 64);
+    const sunMat = new THREE.ShaderMaterial({
+        vertexShader: SUN_SURFACE_VERT,
+        fragmentShader: SUN_SURFACE_FRAG,
+        transparent: true,
+        depthTest: true,
+        depthWrite: true,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uWarmth: { value: 0.2 },
+            uCloudCover: { value: 0 },
+            uOpacity: { value: 1 }
+        }
+    });
+    sunMesh = new THREE.Mesh(sunGeo, sunMat);
+    sunMesh.renderOrder = 3;
+    sunGroup.add(sunMesh);
+    sunGroup.visible = false;
+    scene.add(sunGroup);
+
+    // Layer 2 & 3: 3D Moon Group (Fresnel Halo behind + High-Seg NASA LRO Sphere)
+    moonGroup = new THREE.Group();
+    const moonRadius = 4.13 * 0.145;
+
+    const moonHaloSize = moonRadius * 5.6;
+    const moonHaloGeo = new THREE.PlaneGeometry(moonHaloSize, moonHaloSize);
+    const moonHaloMat = new THREE.ShaderMaterial({
+        vertexShader: MOON_HALO_VERT,
+        fragmentShader: MOON_HALO_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        toneMapped: false,
+        uniforms: {
+            uOpacity: { value: 1 },
+            uIllum: { value: 0.5 },
+            uCloudScatter: { value: 0 },
+            uDiscUvRadius: { value: (moonRadius * 2) / moonHaloSize }
+        }
+    });
+    moonHaloMesh = new THREE.Mesh(moonHaloGeo, moonHaloMat);
+    moonHaloMesh.position.z = -0.5;
+    moonHaloMesh.renderOrder = 2;
+    moonGroup.add(moonHaloMesh);
+
+    const texLoader = new THREE.TextureLoader();
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
+
+    const colorTex = texLoader.load('./assets/moon_color_2k.jpg', () => {
+        if (isPaused) renderOnce();
+    });
+    colorTex.colorSpace = THREE.SRGBColorSpace;
+    colorTex.anisotropy = maxAniso;
+
+    const bumpTex = texLoader.load('./assets/moon_bump_2k.jpg', () => {
+        if (isPaused) renderOnce();
+    });
+    bumpTex.anisotropy = maxAniso;
+
+    const moonGeo = new THREE.SphereGeometry(moonRadius, 96, 96);
+    const moonMat = new THREE.MeshStandardMaterial({
+        map: colorTex,
+        bumpMap: bumpTex,
+        bumpScale: 0.042,
+        roughness: 0.94,
+        metalness: 0.0,
+        transparent: true,
+        opacity: 1.0
+    });
+    moonMesh = new THREE.Mesh(moonGeo, moonMat);
+    moonMesh.renderOrder = 3;
+    // Rotate so NASA LRO's Near Side (u=0.5) faces the viewer
+    moonMesh.rotation.y = -Math.PI * 0.5;
+    moonGroup.add(moonMesh);
+
+    // Physical lighting ONLY affects MeshStandardMaterial (the 3D Moon sphere)
+    moonSunLight = new THREE.DirectionalLight(0xfff8ee, 3.2);
+    moonSunLight.position.set(10, 1, 10);
+    moonSunLight.target = moonGroup;
+    scene.add(moonSunLight);
+
+    // Subtle cool-blue Earthshine bounce (~3-4% dark-side volume)
+    moonEarthLight = new THREE.HemisphereLight(0x4f74b0, 0x162540, 0.11);
+    scene.add(moonEarthLight);
+    moonAmbientLight = new THREE.AmbientLight(0x5e84be, 0.045);
+    scene.add(moonAmbientLight);
+
+    moonGroup.visible = false;
+    scene.add(moonGroup);
+
+    // Layer 4: GLSL Volumetric Multi-Octave fBM Clouds + Fog/Dust Veil
+    const cloudGeo = new THREE.PlaneGeometry(2, 2);
+    const cloudMat = new THREE.ShaderMaterial({
+        vertexShader: FULLSCREEN_VERT,
+        fragmentShader: VOLUMETRIC_CLOUDS_FRAG,
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+        uniforms: {
+            uTime: { value: 0 },
+            uWind: { value: 8 },
+            uResolution: { value: new THREE.Vector2(width, height) },
+            uLightUv: { value: new THREE.Vector2(0.5, 0.7) },
+            uLightStrength: { value: 0.7 },
+            uLightColor: { value: new THREE.Vector3(1, 0.9, 0.7) },
+            uCloudLit: { value: new THREE.Vector3(0.95, 0.96, 0.98) },
+            uCloudShadow: { value: new THREE.Vector3(0.50, 0.56, 0.66) },
+            uCoverLow: { value: 0 },
+            uCoverMid: { value: 0 },
+            uCoverHigh: { value: 0 },
+            uCoverTotal: { value: 0 },
+            uWispyMode: { value: 0 },
+            uWispyOpacity: { value: 0 },
+            uVisibilityFog: { value: 0 },
+            uDustFactor: { value: 0 },
+            uStormFactor: { value: 0 },
+            uLightning: { value: 0 },
+            uBright: { value: 0.5 }
+        }
+    });
+    cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+    cloudMesh.renderOrder = 4;
+    cloudMesh.frustumCulled = false;
+    cloudMesh.visible = false;
+    scene.add(cloudMesh);
+
+    // Layer 5: GPU Weather Particles
+    rainLines = buildRain();
+    scene.add(rainLines);
+
+    dustPoints = buildDust();
+    scene.add(dustPoints);
+
+    updateFrustumMetrics();
+    window.addEventListener('resize', () => {
+        updateFrustumMetrics();
+        renderNowAndReschedule();
+    });
+
+    canvas.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        contextLost = true;
+        stopLoop();
+    });
+
+    canvas.addEventListener('webglcontextrestored', () => {
+        contextLost = false;
+        forceTelemetry = true;
+        if (!isPaused) startLoop();
+    });
+
+    initialized = true;
+    return true;
+}
+
+function getEffectiveSceneValues() {
+    const now = new Date();
+    const p = state.preview;
+    const astro = window.Astronomy;
+
+    const sunPos = p
+        ? { altitudeDeg: p.sunAltDeg, azimuthDeg: p.sunAzDeg }
+        : astro.getSunPosition(now, state.lat, state.lon);
+
+    const moonPos = p && p.moonAltDeg !== undefined
+        ? { altitudeDeg: p.moonAltDeg, azimuthDeg: p.moonAzDeg, parallacticAngle: 0 }
+        : astro.getMoonPosition(now, state.lat, state.lon);
+
+    const realIllum = astro.getMoonIllumination(now);
+    const moonFraction = p && p.moonFraction !== undefined ? p.moonFraction : realIllum.fraction;
+    const moonPhase = p && p.moonPhase !== undefined ? p.moonPhase : realIllum.phase;
+    const moonAngle = p && p.moonAngle !== undefined ? p.moonAngle : realIllum.angle;
+
+    const cloudCover = clamp(state.cloudCover ?? 0, 0, 100);
+    const cloudLow = clamp(state.cloudCoverLow ?? 0, 0, 100);
+    const cloudMid = clamp(state.cloudCoverMid ?? 0, 0, 100);
+    const cloudHigh = clamp(state.cloudCoverHigh ?? 0, 0, 100);
+    const visibility = Math.max(100, state.visibility ?? 24000);
+    const weatherCode = state.weatherCode ?? 0;
+    const windSpeed = state.windSpeed ?? 8;
+
+    return {
+        sunAltDeg: sunPos.altitudeDeg,
+        sunAzDeg: sunPos.azimuthDeg,
+        moonAltDeg: moonPos.altitudeDeg,
+        moonAzDeg: moonPos.azimuthDeg,
+        parallacticAngle: moonPos.parallacticAngle || 0,
+        moonFraction,
+        moonPhase,
+        moonAngle,
+        moonVisibleOverride: p && p.moonVisible !== undefined ? p.moonVisible : undefined,
+        cloudCover,
+        cloudLow,
+        cloudMid,
+        cloudHigh,
+        visibility,
+        weatherCode,
+        windSpeed
+    };
+}
+
+function updateAndRender(dtSec, nowMs) {
+    if (!initialized || contextLost) return;
+
+    animTime += dtSec;
+    const s = getEffectiveSceneValues();
+    const palette = computeSkyPalette(s.sunAltDeg, s.cloudCover, s.weatherCode, s.visibility, s.windSpeed);
+
+    // Visibility gating rules
+    const nightFactor = smoothstep(-2.5, -11.5, s.sunAltDeg);
+    const sunScreen = projectCelestialToScreenPct(s.sunAzDeg, s.sunAltDeg);
+    const moonScreen = projectCelestialToScreenPct(s.moonAzDeg, s.moonAltDeg);
+    const sunUvX = sunScreen.xPct / 100;
+    const sunUvY = 1 - sunScreen.yPct / 100;
+    const moonUvX = moonScreen.xPct / 100;
+    const moonUvY = 1 - moonScreen.yPct / 100;
+
+    const sunActive = s.sunAltDeg > -2.0;
+    const sunOpacity = sunActive ? smoothstep(-2.0, 0.8, s.sunAltDeg) : 0.0;
+    const sunWarmth = 1.0 - smoothstep(1.0, 22.0, s.sunAltDeg);
+
+    const moonQualifies = s.moonVisibleOverride !== undefined
+        ? (s.moonVisibleOverride && s.moonFraction >= 0.03)
+        : (s.moonAltDeg > 0 && s.moonFraction >= 0.03);
+    const moonDayFade = s.moonVisibleOverride === true
+        ? 1.0
+        : (1.0 - smoothstep(1.0, 8.0, s.sunAltDeg));
+    const moonOpacity = moonQualifies ? moonDayFade * smoothstep(0.0, 2.5, Math.max(0.1, s.moonAltDeg)) : 0.0;
+    const moonActive = moonOpacity > 0.01;
+
+    // Weather intensity factors
+    const visFog = s.visibility < 4000
+        ? clamp((4000 - s.visibility) / 3400, 0, 1)
+        : ((s.weatherCode === 45 || s.weatherCode === 48) ? 0.82 : 0);
+    const dustFactor = s.weatherCode === 999
+        ? 0.82
+        : (!palette.isRain && !palette.isStorm && !palette.isFog && s.windSpeed > 28 ? clamp((s.windSpeed - 26) / 28, 0, 0.65) : 0);
+
+    // Thunderstorm lightning trigger
+    if (palette.isStorm && !isPaused) {
+        if (animTime >= nextLightningAt) {
+            lightningStrength = 0.85 + Math.random() * 0.25;
+            nextLightningAt = animTime + 4.5 + Math.random() * 8.5;
+        }
+        lightningStrength *= Math.pow(0.03, dtSec);
+        if (lightningStrength < 0.01) lightningStrength = 0;
+    } else {
+        lightningStrength = 0;
+    }
+
+    // 1. Update Sky Dome
+    const su = skyMesh.material.uniforms;
+    su.uSkyTop.value.copy(rgbToLinearVec(palette.top, tmpTop));
+    su.uSkyMid.value.copy(rgbToLinearVec(palette.mid, tmpMid));
+    su.uSkyHoriz.value.copy(rgbToLinearVec(palette.hor, tmpHor));
+    su.uSunUv.value.set(sunUvX, sunUvY);
+    su.uMoonUv.value.set(moonUvX, moonUvY);
+    su.uSunAlt.value = s.sunAltDeg;
+    su.uSunVisible.value = sunOpacity;
+    su.uMoonVisible.value = moonOpacity;
+    su.uMoonIllum.value = s.moonFraction;
+    su.uCloudCover.value = s.cloudCover;
+    su.uNightFactor.value = nightFactor;
+    su.uVisibilityFog.value = visFog;
+    su.uDustFactor.value = dustFactor;
+    su.uLightning.value = lightningStrength;
+    su.uBright.value = palette.bright;
+
+    // 2. Update Crisp Multi-Magnitude Starfield (spatial moonlight glare falloff)
+    const starNightVis = smoothstep(-2.5, -11.0, s.sunAltDeg);
+    const cloudStarMask = clamp(1.0 - (s.cloudCover / 78.0), 0, 1);
+    const globalMoonContrast = moonActive ? lerp(1.0, 0.74, s.moonFraction) : 1.0;
+
+    starsPoints.visible = starNightVis > 0.01 && cloudStarMask > 0.01;
+    if (starsPoints.visible) {
+        const stu = starsPoints.material.uniforms;
+        stu.uTime.value = animTime;
+        stu.uNightVisibility.value = starNightVis * 0.96;
+        stu.uCloudMask.value = cloudStarMask;
+        stu.uMoonIllum.value = s.moonFraction;
+        stu.uGlobalMoonContrast.value = globalMoonContrast;
+        stu.uMoonUv.value.set(moonUvX, moonUvY);
+        stu.uMoonExcludeActive.value = moonActive ? 1.0 : 0.0;
+    }
+
+    // 3. Update 3D Sun
+    sunGroup.visible = sunActive;
+    if (sunActive) {
+        const sw = uvToWorld(sunUvX, sunUvY);
+        sunGroup.position.set(sw.x, sw.y, 0);
+        sunMesh.material.uniforms.uTime.value = animTime;
+        sunMesh.material.uniforms.uWarmth.value = sunWarmth;
+        sunMesh.material.uniforms.uCloudCover.value = s.cloudCover;
+        sunMesh.material.uniforms.uOpacity.value = sunOpacity;
+
+        sunCoronaMesh.material.uniforms.uTime.value = animTime;
+        sunCoronaMesh.material.uniforms.uWarmth.value = sunWarmth;
+        sunCoronaMesh.material.uniforms.uCloudCover.value = s.cloudCover;
+        sunCoronaMesh.material.uniforms.uOpacity.value = sunOpacity;
+    }
+
+    // 4. Update 3D Moon + Real-Time Astronomical Phase Light
+    moonGroup.visible = moonActive;
+    if (moonActive) {
+        const mw = uvToWorld(moonUvX, moonUvY);
+        moonGroup.position.set(mw.x, mw.y, 0);
+
+        // Ultra-subtle organic lunar libration micro-drift
+        moonMesh.rotation.y = -Math.PI * 0.5 + Math.sin(animTime * 0.06) * 0.035;
+        moonMesh.rotation.x = Math.cos(animTime * 0.045) * 0.022;
+        moonMesh.material.opacity = moonOpacity;
+
+        // Position DirectionalLight strictly by real astronomical phase angle
+        const phi = s.moonPhase * Math.PI * 2;
+        const lx0 = Math.sin(phi);
+        const lz0 = -Math.cos(phi);
+        const tilt = clamp((s.moonAngle - s.parallacticAngle) * 0.5, -0.45, 0.45);
+        const lx = lx0 * Math.cos(tilt);
+        const ly = lx0 * Math.sin(tilt) + 0.04;
+        const lz = lz0;
+        const len = Math.hypot(lx, ly, lz) || 1;
+        moonSunLight.position.set(
+            mw.x + (lx / len) * 20,
+            mw.y + (ly / len) * 20,
+            (lz / len) * 20
+        );
+        moonSunLight.intensity = 3.2 * moonOpacity;
+        moonEarthLight.intensity = 0.11 * moonOpacity;
+        moonAmbientLight.intensity = 0.045 * moonOpacity;
+
+        const mhu = moonHaloMesh.material.uniforms;
+        mhu.uOpacity.value = moonOpacity;
+        mhu.uIllum.value = s.moonFraction;
+        mhu.uCloudScatter.value = clamp(s.cloudCover / 100, 0, 1);
+    }
+
+    // 5. Strict Zero-Cloud Gate (< 15%): clear & mostly-clear skies skip the cloud fragment shader completely
+    const hasVolumetricClouds = s.cloudCover >= 15 || palette.isRain || palette.isStorm;
+    const isWispyTier = false;
+    const needCloudLayer = hasVolumetricClouds || visFog > 0.01 || dustFactor > 0.01;
+    cloudMesh.visible = needCloudLayer;
+    if (needCloudLayer) {
+        let cLow = s.cloudLow / 100;
+        let cMid = s.cloudMid / 100;
+        let cHigh = s.cloudHigh / 100;
+        // Ensure total cloud cover visibly renders layered decks even if API omits layer split
+        if (hasVolumetricClouds && (cLow + cMid + cHigh) < 0.08) {
+            const tot = s.cloudCover / 100;
+            cLow = tot * 0.55;
+            cMid = tot * 0.65;
+            cHigh = tot * 0.45;
+        }
+        if (!hasVolumetricClouds) {
+            cLow = 0;
+            cMid = 0;
+            cHigh = 0;
+        }
+
+        const useSunLight = s.sunAltDeg > -4;
+        const lightUvX = useSunLight ? sunUvX : (moonActive ? moonUvX : 0.5);
+        const lightUvY = useSunLight ? sunUvY : (moonActive ? moonUvY : 0.85);
+        const lightStrength = useSunLight
+            ? smoothstep(-4, 6, s.sunAltDeg) * (1 - clamp(s.cloudCover / 150, 0, 0.5))
+            : (moonActive ? (0.45 + 0.55 * s.moonFraction) : 0.10);
+
+        const lightRgb = useSunLight
+            ? lerpRgb([255, 240, 210], [255, 168, 86], sunWarmth)
+            : (moonActive ? [204, 224, 255] : [96, 122, 168]);
+
+        const litBase = lerpRgb([132, 148, 178], [248, 246, 244], clamp(palette.bright * 1.15, 0, 1));
+        const litTinted = useSunLight && sunWarmth > 0.25
+            ? lerpRgb(litBase, [255, 188, 132], sunWarmth * 0.58)
+            : litBase;
+        const shdBase = lerpRgb([22, 32, 54], [122, 136, 158], clamp(palette.bright, 0, 1));
+
+        const wispyOpacity = isWispyTier
+            ? lerp(0.10, 0.18, clamp((s.cloudCover - 5) / 10, 0, 1))
+            : 0.0;
+
+        const cu = cloudMesh.material.uniforms;
+        cu.uTime.value = animTime;
+        cu.uWind.value = s.windSpeed;
+        cu.uLightUv.value.set(lightUvX, lightUvY);
+        cu.uLightStrength.value = lightStrength;
+        cu.uLightColor.value.copy(rgbToLinearVec(lightRgb, tmpLightCol));
+        cu.uCloudLit.value.copy(rgbToLinearVec(litTinted, tmpLit));
+        cu.uCloudShadow.value.copy(rgbToLinearVec(shdBase, tmpShadow));
+        cu.uCoverLow.value = cLow;
+        cu.uCoverMid.value = cMid;
+        cu.uCoverHigh.value = cHigh;
+        cu.uCoverTotal.value = s.cloudCover / 100;
+        cu.uWispyMode.value = isWispyTier ? 1.0 : 0.0;
+        cu.uWispyOpacity.value = wispyOpacity;
+        cu.uVisibilityFog.value = visFog;
+        cu.uDustFactor.value = dustFactor;
+        cu.uStormFactor.value = palette.isStorm ? 1.0 : (palette.isRain ? 0.5 : 0.0);
+        cu.uLightning.value = lightningStrength;
+        cu.uBright.value = palette.bright;
+    }
+
+    // 6. GPU Weather Particles
+    rainLines.visible = palette.isRain || palette.isStorm;
+    if (rainLines.visible) {
+        const heavy = palette.isStorm || s.weatherCode === 65 || s.weatherCode === 82;
+        const ru = rainLines.material.uniforms;
+        ru.uTime.value = animTime;
+        ru.uSlant.value = 0.06 + clamp(s.windSpeed / 95, 0, 0.24);
+        ru.uLength.value = heavy ? 0.062 : 0.042;
+        ru.uIntensity.value = palette.bright > 0.4 ? (heavy ? 0.52 : 0.34) : (heavy ? 0.58 : 0.40);
+    }
+
+    dustPoints.visible = dustFactor > 0.05;
+    if (dustPoints.visible) {
+        dustPoints.material.uniforms.uTime.value = animTime;
+        dustPoints.material.uniforms.uOpacity.value = clamp(dustFactor * 0.42, 0.08, 0.36);
+    }
+
+    // Adaptive setTimeout cadence (zero 60Hz requestAnimationFrame VSync wakeups)
+    if (palette.isRain || palette.isStorm) {
+        currentFrameIntervalMs = FPS_STORM_INTERVAL_MS;
+    } else if (cloudMesh.visible || dustPoints.visible) {
+        currentFrameIntervalMs = FPS_CLOUD_INTERVAL_MS;
+    } else {
+        currentFrameIntervalMs = FPS_CLEAR_INTERVAL_MS;
+    }
+
+    renderer.render(scene, camera);
+
+    // 7. Emit Theme + Dynamic Celestial Light Telemetry for Apple Weather HUD
+    if (onSceneUpdateCb && (forceTelemetry || nowMs - lastTelemetryTs >= TELEMETRY_INTERVAL_MS)) {
+        lastTelemetryTs = nowMs;
+        forceTelemetry = false;
+
+        let themeClass = 'theme-night';
+        if (s.sunAltDeg >= 8 && !palette.isStorm) themeClass = 'theme-day';
+        else if (s.sunAltDeg >= -5) themeClass = 'theme-dusk';
+
+        let cRgb = [125, 170, 235];
+        let glowX = 50;
+        let glowY = 22;
+        let intensity = 0.22;
+
+        if (s.sunAltDeg > -4) {
+            cRgb = lerpRgb([255, 244, 220], [255, 178, 96], sunWarmth);
+            glowX = sunScreen.xPct;
+            glowY = sunScreen.yPct;
+            intensity = clamp(smoothstep(-4, 14, s.sunAltDeg) * 0.92 * (1 - (s.cloudCover / 100) * 0.45), 0.28, 0.95);
+        } else if (moonActive) {
+            cRgb = [206, 224, 255];
+            glowX = moonScreen.xPct;
+            glowY = moonScreen.yPct;
+            intensity = clamp(s.moonFraction * 0.72 * (1 - (s.cloudCover / 100) * 0.40), 0.16, 0.72);
+        }
+
+        // Direction from celestial body toward right-side HUD (approx 86%, 48%)
+        const dx = 86 - glowX;
+        const dy = 48 - glowY;
+        const dist = Math.hypot(dx, dy) || 1;
+        const nx = dx / dist;
+        const ny = dy / dist;
+        // CSS linear-gradient angle pointing FROM the light source edge across the card
+        const shadowAngleDeg = Math.round((Math.atan2(nx, -ny) * 180) / Math.PI);
+        const shadowX = Number((nx * 14).toFixed(1));
+        const shadowY = Number((ny * 12 + 8).toFixed(1));
+
+        onSceneUpdateCb(themeClass, {
+            sunAltDeg: s.sunAltDeg,
+            moonAltDeg: s.moonAltDeg,
+            moonFraction: s.moonFraction,
+            moonPhase: s.moonPhase,
+            moonVisibleOverride: s.moonVisibleOverride,
+            celestialLight: {
+                r: Math.round(cRgb[0]),
+                g: Math.round(cRgb[1]),
+                b: Math.round(cRgb[2]),
+                glowX: Number(glowX.toFixed(1)),
+                glowY: Number(glowY.toFixed(1)),
+                intensity: Number(intensity.toFixed(2)),
+                shadowAngleDeg,
+                shadowX,
+                shadowY,
+                hudTint: themeClass === 'theme-day'
+                    ? `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, 0.10)`
+                    : `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, ${(intensity * 0.08).toFixed(3)})`
+            }
+        });
+    }
+}
+
+function scheduleNextTick() {
+    stopLoop();
+    if (isPaused || contextLost) return;
+    renderTimerId = setTimeout(tick, currentFrameIntervalMs);
+}
+
+function tick() {
+    renderTimerId = null;
+    if (isPaused || contextLost) return;
+
+    const nowMs = performance.now();
+    const dtSec = lastFrameTs === 0
+        ? 0.033
+        : Math.min(10.0, Math.max(0.016, (nowMs - lastFrameTs) / 1000));
+    lastFrameTs = nowMs;
+
+    updateAndRender(dtSec, nowMs);
+    scheduleNextTick();
+}
+
+function renderNowAndReschedule() {
+    if (!initialized) initThree();
+    forceTelemetry = true;
+    const nowMs = performance.now();
+    const dtSec = lastFrameTs === 0
+        ? 0.033
+        : Math.min(10.0, Math.max(0.016, (nowMs - lastFrameTs) / 1000));
+    lastFrameTs = nowMs;
+    updateAndRender(dtSec, nowMs);
+    if (!isPaused) scheduleNextTick();
+}
+
+function startLoop() {
+    if (isPaused || contextLost) return;
+    renderNowAndReschedule();
+}
+
+function stopLoop() {
+    if (renderTimerId !== null) {
+        clearTimeout(renderTimerId);
+        renderTimerId = null;
+    }
+}
+
+function renderOnce() {
+    if (!initialized) initThree();
+    forceTelemetry = true;
+    lastFrameTs = performance.now();
+    updateAndRender(0.033, lastFrameTs);
+}
+
+const SkyEngine = {
+    updateState(newState) {
+        state = Object.assign({}, state, newState || {});
+        forceTelemetry = true;
+        if (initialized) {
+            renderNowAndReschedule();
+        }
+    },
+    setPaused(paused) {
+        isPaused = !!paused;
+        if (isPaused) {
+            stopLoop();
+        } else {
+            forceTelemetry = true;
+            startLoop();
+        }
+    },
+    start(onSceneUpdate) {
+        onSceneUpdateCb = onSceneUpdate;
+        initThree();
+        if (!isPaused) {
+            startLoop();
+        } else {
+            renderOnce();
+        }
+    },
+    renderOnce
+};
+
+window.SkyEngine = SkyEngine;
+export default SkyEngine;
