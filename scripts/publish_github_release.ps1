@@ -14,10 +14,10 @@ $RepoSlug    = "$RepoOwner/$RepoName"
 
 $ProjectRoot = Split-Path -Parent $PSScriptRoot
 $CsprojPath  = Join-Path $ProjectRoot "SkyPrayerWallpaper.csproj"
-$SyncDir     = Join-Path $ProjectRoot "bin\portable-sync"
 $StageDir    = Join-Path $ProjectRoot "release\SkyPrayerWallpaper"
 $ZipFileName = "SkyPrayerWallpaper_Win11_x64.zip"
 $ZipPath     = Join-Path $ProjectRoot "release\$ZipFileName"
+$ReadmeName  = "اقرأني.txt"
 
 if (-not $BuildOnly -and -not $UpdateLatest -and [string]::IsNullOrWhiteSpace($Version)) {
     throw "Specify -Version 'v1.x.y', -UpdateLatest, or -BuildOnly."
@@ -41,9 +41,9 @@ function Resolve-DotnetExe {
     throw ".NET 8 SDK not found. Install .NET 8 SDK or set DOTNET_EXE."
 }
 
-# ── Step 1: Rebuild clean self-contained portable ZIP ─────────────────────────
+# ── Step 1: Rebuild clean single-file self-contained portable ZIP ─────────────
 if (-not $SkipBuild) {
-    Write-Host "==> Step 1/2: Building Release (win-x64) portable package..." -ForegroundColor Cyan
+    Write-Host "==> Step 1/2: Building Release (win-x64) single-file self-contained portable package..." -ForegroundColor Cyan
     $dotnetExe = Resolve-DotnetExe
 
     if (Test-Path "D:\Tools\nuget-packages") { $env:NUGET_PACKAGES = "D:\Tools\nuget-packages" }
@@ -51,50 +51,55 @@ if (-not $SkipBuild) {
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = "1"
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = "1"
 
-    $hasRuntimeStage = (Test-Path (Join-Path $StageDir "hostfxr.dll")) -and
-                       (Test-Path (Join-Path $StageDir "coreclr.dll")) -and
-                       (Test-Path (Join-Path $StageDir "SkyPrayerWallpaper.runtimeconfig.json")) -and
-                       (Test-Path (Join-Path $StageDir "SkyPrayerWallpaper.deps.json"))
+    if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
 
-    if ($hasRuntimeStage) {
-        if (Test-Path $SyncDir) { Remove-Item $SyncDir -Recurse -Force }
-        & $dotnetExe publish $CsprojPath -c Release -r win-x64 --self-contained false --no-restore -o $SyncDir
-        if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+    & $dotnetExe publish $CsprojPath `
+        -c Release -r win-x64 --self-contained true `
+        -p:PublishSingleFile=true `
+        -p:IncludeNativeLibrariesForSelfExtract=true `
+        -p:EnableCompressionInSingleFile=true `
+        -p:PublishDocumentationFile=false `
+        -p:DebugType=none -p:DebugSymbols=false `
+        -o $StageDir
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
 
-        # Sync updated app binaries & UI while preserving self-contained runtime files,
-        # SkyPrayerWallpaper.deps.json, SkyPrayerWallpaper.runtimeconfig.json, and README.
-        $filesToSync = @(
-            "SkyPrayerWallpaper.exe",
-            "SkyPrayerWallpaper.dll",
-            "Microsoft.Web.WebView2.Core.dll",
-            "Microsoft.Web.WebView2.WinForms.dll",
-            "Microsoft.Windows.SDK.NET.dll",
-            "WebView2Loader.dll",
-            "WinRT.Runtime.dll"
-        )
-        foreach ($f in $filesToSync) {
-            $src = Join-Path $SyncDir $f
-            if (Test-Path $src) {
-                Copy-Item -Path $src -Destination (Join-Path $StageDir $f) -Force
-            }
+    # Remove NuGet XML IntelliSense documentation files emitted into the publish root
+    Get-ChildItem -Path $StageDir -Filter "*.xml" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+
+    # Mirror ui\ directly from source because PublishSingleFile=true drops ui\lib\three.module.min.js
+    $srcUi = Join-Path $ProjectRoot "ui"
+    $stageUi = Join-Path $StageDir "ui"
+    if (Test-Path $stageUi) { Remove-Item $stageUi -Recurse -Force }
+    Copy-Item -Path $srcUi -Destination $stageUi -Recurse -Force
+
+    foreach ($reqAsset in @("ui\lib\three.module.min.js", "ui\assets\moon_color_2k.jpg", "ui\assets\moon_bump_2k.jpg", "ui\index.html", "ui\settings.html")) {
+        $reqPath = Join-Path $StageDir $reqAsset
+        if (-not (Test-Path $reqPath) -or (Get-Item $reqPath).Length -le 0) {
+            throw "Missing or empty required UI asset in stage: $reqPath"
         }
-        $syncRuntimes = Join-Path $SyncDir "runtimes"
-        if (Test-Path $syncRuntimes) {
-            Copy-Item -Path $syncRuntimes -Destination $StageDir -Recurse -Force
-        }
-        $syncUi = Join-Path $SyncDir "ui"
-        $stageUi = Join-Path $StageDir "ui"
-        if (Test-Path $syncUi) {
-            if (Test-Path $stageUi) { Remove-Item $stageUi -Recurse -Force }
-            Copy-Item -Path $syncUi -Destination $stageUi -Recurse -Force
-        }
-        Remove-Item $SyncDir -Recurse -Force
-    } else {
-        Write-Host "  No pre-staged self-contained runtime found; running full self-contained publish..." -ForegroundColor Yellow
-        if (Test-Path $StageDir) { Remove-Item $StageDir -Recurse -Force }
-        & $dotnetExe publish $CsprojPath -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false -o $StageDir
-        if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
     }
+
+    # Write Arabic user guide (UTF-8 with BOM for clean Windows Notepad RTL rendering)
+    $readmeContent = @"
+خلفية السماء ومواقيت الصلاة الحية (SkyPrayer Live Wallpaper)
+=============================================================
+
+طريقة التشغيل (بدون أي برامج إضافية):
+
+1. فك الضغط بالكامل في أي فولدر ثابت على الجهاز (مثلاً: D:\SkyPrayerWallpaper).
+2. شغّل SkyPrayerWallpaper.exe — هيشتغل تلقائياً كخلفية حية ورا أيقونات سطح المكتب وهيظهر كأيقونة هلال بجانب الساعة.
+3. هيحدد موقعك تلقائياً عبر ويندوز (ولو الموقع مقفول، اضغط كليك يمين على أيقونة الهلال ← الإعدادات لاختيار مدينتك).
+4. يعمل تلقائياً مع تشغيل ويندوز ويتوقف مؤقتاً تلقائياً (0% GPU) عند فتح أي لعبة أو برنامج بملء الشاشة.
+
+ملاحظات:
+- للتحكم في الخلفية أو اختبار أوقات اليوم والطقس (3D): اضغط كليك يمين على أيقونة الهلال بجانب الساعة.
+- لإغلاق البرنامج واستعادة الخلفية العادية: كليك يمين على أيقونة الهلال ← خروج.
+- لا يحتاج تثبيت .NET — يعمل مباشرة على Windows 10/11 (64-bit) باستخدام WebView2 المدمج في Windows 11.
+- يحتوي المجلد فقط على: SkyPrayerWallpaper.exe ومجلد ui\ وملف اقرأني.txt.
+"@
+    $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+    [System.IO.File]::WriteAllText((Join-Path $StageDir $ReadmeName), $readmeContent.TrimEnd() + "`r`n", $utf8Bom)
 
     # Strict privacy & cleanliness check on stage folder
     $forbidden = Get-ChildItem -Path $StageDir -Recurse -Force | Where-Object {
@@ -107,6 +112,18 @@ if (-not $SkipBuild) {
         $forbidden | ForEach-Object { Write-Host "  $($_.FullName)" -ForegroundColor Red }
         throw "Aborting release packaging due to forbidden files."
     }
+
+    # Strict single-file root-item assertion: strictly 3 items (SkyPrayerWallpaper.exe, ui, اقرأني.txt)
+    $expectedRoot = @("SkyPrayerWallpaper.exe", "ui", $ReadmeName) | Sort-Object
+    $actualRootItems = Get-ChildItem -Path $StageDir -Force
+    $actualRoot = @($actualRootItems | ForEach-Object { $_.Name } | Sort-Object)
+    $rootMismatch = ($actualRoot.Count -ne 3) -or (Compare-Object -ReferenceObject $expectedRoot -DifferenceObject $actualRoot)
+    if ($rootMismatch) {
+        Write-Host "ERROR: Expected strictly 3 root items ($($expectedRoot -join ', ')), found $($actualRoot.Count):" -ForegroundColor Red
+        $actualRootItems | ForEach-Object { Write-Host "  $($_.Name)" -ForegroundColor Red }
+        throw "Aborting release packaging due to unexpected root items in stage folder."
+    }
+    Write-Host ("  Stage root verified: strictly 3 items ({0})." -f ($actualRoot -join ", ")) -ForegroundColor Green
 
     # Re-compress ZIP with UTF-8 entry names
     New-Item -ItemType Directory -Path (Split-Path -Parent $ZipPath) -Force | Out-Null
@@ -125,13 +142,19 @@ if (-not $SkipBuild) {
     try {
         $badEntries = $zip.Entries | Where-Object {
             $_.FullName -match '(^|[\\/])(data|webview2)([\\/]|$)' -or
-            $_.FullName -match '(settings\.json|cache\.json|app\.log|drive_release\.json|\.pdb)$'
+            $_.FullName -match '(settings\.json|cache\.json|app\.log|drive_release\.json|\.pdb)$' -or
+            $_.FullName -match '^[^\\/]+\.dll$'
         }
         if ($badEntries) {
             $badEntries | ForEach-Object { Write-Host "  BAD ENTRY: $($_.FullName)" -ForegroundColor Red }
-            throw "ZIP contains forbidden personal/debug entries!"
+            throw "ZIP contains forbidden personal/debug/loose-DLL entries!"
         }
-        Write-Host ("  ZIP verified: {0} entries, 0 personal/debug files." -f $zip.Entries.Count) -ForegroundColor Green
+        $zipRootItems = @($zip.Entries | ForEach-Object { ($_.FullName -split '[\\/]')[0] } | Sort-Object -Unique)
+        if ($zipRootItems.Count -ne 3) {
+            Write-Host "ERROR: ZIP has $($zipRootItems.Count) root items: $($zipRootItems -join ', ')" -ForegroundColor Red
+            throw "ZIP root item count mismatch (expected 3)."
+        }
+        Write-Host ("  ZIP verified: {0} entries, {1} root items ({2}), 0 loose DLLs, 0 personal/debug files." -f $zip.Entries.Count, $zipRootItems.Count, ($zipRootItems -join ", ")) -ForegroundColor Green
     }
     finally {
         $zip.Dispose()
