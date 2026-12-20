@@ -1,81 +1,83 @@
 <div align="center">
 
-<img src="docs/app-icon.png" width="110" height="110" alt="SkyPrayer Live Wallpaper Icon" />
+<img src="docs/app-icon.png" width="96" height="96" alt="SkyPrayer Live Wallpaper Icon" />
 
 # SkyPrayer Live Wallpaper
 
-**خلفية حية ثلاثية الأبعاد لويندوز 11 — سماء حقيقية، قمر وشمس NASA 3D، طقس لحظي، ومواقيت الصلاة وعدّاد الإقامة.**
+An ultra-lightweight 3D live desktop wallpaper for Windows 10/11 with real-time NASA LRO Moon & Sun, live weather, Islamic prayer times, and Iqama countdown.
 
-*An ultra-lightweight, real-time 3D Windows 10/11 desktop wallpaper with NASA LRO Moon & Sun, live weather, Islamic prayer times, and post-Adhan Iqama countdown.*
+<p>
+  <a href="https://www.microsoft.com/windows"><img src="https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows" alt="Windows 10/11 x64" /></a>
+  <a href="https://dotnet.microsoft.com/"><img src="https://img.shields.io/badge/.NET-8.0-512BD4?style=flat-square&logo=dotnet" alt=".NET 8" /></a>
+  <a href="https://threejs.org/"><img src="https://img.shields.io/badge/Three.js-3D%20WebGL-111827?style=flat-square&logo=three.js" alt="Three.js 3D" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="MIT License" /></a>
+</p>
 
-<br />
+<p>
+  <a href="https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest/download/SkyPrayerWallpaper_Win11_x64.zip">
+    <img src="https://img.shields.io/badge/Download_Latest_Release-SkyPrayerWallpaper__Win11__x64.zip-16A34A?style=for-the-badge&logo=windows&logoColor=white" alt="Download Latest Release" />
+  </a>
+</p>
 
-[![.NET 8](https://img.shields.io/badge/.NET-8.0-512BD4?style=flat-square&logo=dotnet)](https://dotnet.microsoft.com/)
-[![Windows 10/11 x64](https://img.shields.io/badge/Windows-10%20%7C%2011%20x64-0078D6?style=flat-square&logo=windows)](https://www.microsoft.com/windows)
-[![Three.js 3D](https://img.shields.io/badge/Three.js-r170%203D-000000?style=flat-square&logo=three.js)](https://threejs.org/)
-[![WebView2](https://img.shields.io/badge/WebView2-Built--in-0078D4?style=flat-square)](https://developer.microsoft.com/microsoft-edge/webview2/)
-[![Zero API Keys](https://img.shields.io/badge/API%20Keys-None%20Required-10B981?style=flat-square)](#-key-features--المميزات-الرئيسية)
-[![License: MIT](https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square)](LICENSE)
-
-<br />
-
-<a href="https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest/download/SkyPrayerWallpaper_Win11_x64.zip">
-  <img src="https://img.shields.io/badge/⬇_Download_Latest_Release-SkyPrayerWallpaper__Win11__x64.zip-0EA5E9?style=for-the-badge&logo=windows&logoColor=white" alt="Direct Download SkyPrayer Live Wallpaper" />
-</a>
-
-**[Direct Download (ZIP)](https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest/download/SkyPrayerWallpaper_Win11_x64.zip)** &nbsp;•&nbsp; **[Latest Release Notes](https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest)**
-
-</div>
-
----
-
-<div dir="rtl">
-
-## 🚀 طريقة التحميل والتشغيل (في 10 ثوانٍ — بدون تثبيت أي برامج)
-
-النسخة **مستقلة بالكامل (Self-Contained)** ولا تحتاج لتثبيت `.NET` أو أي إضافات خارجية:
-
-1. **التحميل:** اضغط على زر التحميل المباشر بالأعلى لتنزيل ملف `SkyPrayerWallpaper_Win11_x64.zip`.
-2. **فك الضغط:** فك الضغط بالكامل داخل مجلد ثابت على الجهاز (مثلاً `D:\SkyPrayerWallpaper`).
-3. **التشغيل:** شغّل ملف `SkyPrayerWallpaper.exe` *(إذا ظهرت رسالة حماية Windows SmartScreen اضغط `More info` ← `Run anyway`)*:
-   - سيظهر فوراً كخلفية حية خلف أيقونات سطح المكتب، ومع أيقونة **الهلال** بجانب الساعة.
-   - سيحدد موقعك تلقائياً عبر **موقع ويندوز (Wi-Fi)** (وإذا كان مغلقاً ستفتح نافذة الإعدادات مرة واحدة لاختيار مدينتك).
-   - يمكنك فتح **الإعدادات** في أي وقت بالبحث عن **`SkyPrayer`** في قائمة **Start**، أو من كليك يمين على أيقونة الهلال.
+<p>
+  <sub>
+    <a href="https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest">Release Notes</a>
+    &nbsp;&bull;&nbsp;
+    <a href="#arabic-guide" dir="rtl">الدليل بالعربية</a>
+    &nbsp;&bull;&nbsp;
+    <a href="https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/issues">Report an Issue</a>
+  </sub>
+</p>
 
 </div>
 
----
-
-## ⚡ Quick Start (English — 10 Seconds, Zero Prerequisites)
-
-The portable package is **fully self-contained** — no `.NET` runtime installation or API keys required:
-
-1. **Download** [`SkyPrayerWallpaper_Win11_x64.zip`](https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest/download/SkyPrayerWallpaper_Win11_x64.zip) from the button above.
-2. **Extract** the entire archive into a permanent folder (e.g., `D:\SkyPrayerWallpaper`).
-3. **Run** `SkyPrayerWallpaper.exe` *(if Windows SmartScreen appears, click `More info` → `Run anyway`)*:
-   - Attaches seamlessly behind your desktop icons with a crescent icon in the System Tray.
-   - Automatically detects your location via **Windows Wi-Fi Geolocation** (or opens Settings once if Location access is turned off).
-   - Open **Settings** anytime by searching **`SkyPrayer`** in the Start Menu, or right-clicking the tray crescent icon.
-
----
-
-## ✨ Key Features / المميزات الرئيسية
-
-| Feature | Description (EN) | الوصف (AR) |
-| :--- | :--- | :--- |
-| **🌙 3D NASA LRO Moon & Sun** | Real-time Three.js sphere using genuine NASA 2K color & elevation bump textures, accurate phase angle, crater relief shadows, Earthshine, and animated 3D solar corona. | قمر ثلاثي الأبعاد بخرائط NASA الأصلية بدقة 2K مع الطور الفلكي الحقيقي وظلال الفوهات، وشمس ثلاثية الأبعاد بهالة متوهجة. |
-| **☁️ Live Weather & Sky Dome** | Powered by Open-Meteo (zero API keys): Rayleigh/Mie atmospheric sky, layered clouds (`low/mid/high`), rain, lightning, fog/dust haze, and a 12-hour forecast strip. | طقس لحظي من Open-Meteo بدون أي مفاتيح: سماء متغيرة، غيوم متعددة الطبقات مطابقة للواقع، أمطار، برق، ضباب، وشريط توقعات 12 ساعة. |
-| **🕌 Prayer Times & Iqama** | Monthly Aladhan API schedule (default: Egyptian General Authority `method=5`), Hijri date with `±2` day sighting offset, live countdown, and customizable post-Adhan **Iqama countdown + notifications**. | مواقيت الصلاة الشهرية (الهيئة المصرية للمساحة افتراضياً)، التاريخ الهجري مع تعديل الرؤية (`±2` يوم)، وعدّاد وإشعارات **الإقامة بعد الأذان**. |
-| **📍 Accurate Wi-Fi Location** | Uses native WinRT `Geolocator` (rejects inaccurate cellular IP guesses) with Arabic reverse-geocoding and manual city search fallback. | تحديد موقع دقيق عبر موقع ويندوز (Wi-Fi) مع منع أخطاء موقع شريحة 4G، وخيار البحث اليدوي عن أي مدينة. |
-| **🎮 Smart Auto-Pause (`0% GPU`)** | Detects any maximized or fullscreen window (`EnumWindows` + `DWMWA_CLOAKED`) and Battery Saver to halt rendering completely while gaming or working. On calm clear skies, renders 1 frame/min (~0% GPU). | إيقاف تلقائي كامل (`0% GPU`) عند فتح أي لعبة أو برنامج بملء الشاشة أو وضع توفير الطاقة، واستهلاك شبه صفري للسماء الصافية. |
-| **🖥️ 4K-DPI-Safe Modern Settings** | Crisp, resizable WebView2 dark-mode Settings UI with RTL Arabic & LTR English, live preview modes, and Start Menu shortcut. | نافذة إعدادات حديثة متوافقة مع شاشات 4K DPI باللغتين العربية والإنجليزية مع أزرار معاينة حية لجميع حالات الطقس والقمر. |
-| **📡 100% Offline-Resilient** | Caches weather and full-month prayer schedules locally (`cache.json`). All Three.js & NASA 2K textures are bundled locally — zero external CDNs. | يعمل بسلاسة عند انقطاع الإنترنت اعتماداً على الكاش المحلي، وجميع ملفات الـ 3D والصور مدمجة محلياً بدون أي CDN خارجي. |
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/preview-night.png" alt="SkyPrayer Night Scene with 3D NASA Moon" /><br />
+      <sub><strong>Night Mode</strong> &mdash; 3D NASA LRO Moon, stars &amp; live prayer HUD</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/preview-day.png" alt="SkyPrayer Day Scene with 3D Sun and Iqama Countdown" /><br />
+      <sub><strong>Day Mode</strong> &mdash; 3D Sun, live weather &amp; active Iqama countdown</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
-## 🛠️ Build from Source
+<div dir="ltr">
 
-**Requirements:** Windows 10/11 (x64), [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+## Overview
+
+**SkyPrayer Live Wallpaper** runs silently behind your Windows desktop icons using the built-in Edge WebView2 runtime and a self-contained .NET 8 host. No API keys, no external CDNs, and no extra runtime downloads are required.
+
+## Quick Start
+
+1. **Download** [`SkyPrayerWallpaper_Win11_x64.zip`](https://github.com/alihassanofficial911-code/SkyPrayer-Live-Wallpaper/releases/latest/download/SkyPrayerWallpaper_Win11_x64.zip) using the green button above.
+2. **Extract** the full archive into a permanent folder (for example, `D:\SkyPrayerWallpaper`).
+3. **Run** `SkyPrayerWallpaper.exe`. If Windows SmartScreen prompts you, click **More info** &rarr; **Run anyway**.
+
+> **Tip:** Search for `SkyPrayer` in the Windows Start Menu or right-click the crescent icon in the System Tray anytime to open **Settings**, switch preview scenes, or toggle **Start with Windows**.
+
+## Key Features
+
+| Feature | Highlights |
+| :--- | :--- |
+| **3D NASA Moon & Sun** | Real-time Three.js lunar sphere with genuine NASA LRO 2K albedo &amp; bump maps, accurate phase angle, crater relief shadows, Earthshine, and an animated 3D solar corona. |
+| **Live Weather & Sky Dome** | Powered by Open-Meteo (zero API keys) with Rayleigh/Mie sky scattering, layered low/mid/high clouds, rain, lightning, fog/dust haze, and an 8-hour forecast strip. |
+| **Prayer Times & Iqama** | Monthly Aladhan API schedule (Egyptian General Authority `method=5` default), Hijri date with `&plusmn;2` day sighting offset, and customizable post-Adhan Iqama countdown &amp; alerts. |
+| **Wi-Fi Geolocation** | Uses native Windows `Geolocator` (rejects inaccurate cellular IP guesses) with Arabic reverse-geocoding and manual city search fallback. |
+| **Smart Auto-Pause (`0% GPU`)** | Detects any maximized or fullscreen window (`EnumWindows` + `DWMWA_CLOAKED`) and Battery Saver to halt rendering completely; calm clear skies update once per minute. |
+| **4K-DPI-Safe Settings** | Modern resizable WebView2 dark-mode Settings UI supporting Arabic RTL and English LTR with instant live scene previews. |
+| **Offline-Resilient** | Caches weather and full-month prayer schedules locally (`cache.json`) with all 3D libraries and NASA textures bundled offline. |
+
+<details>
+<summary><strong>Developer: Build from Source &amp; Self-Test</strong></summary>
+
+<br />
+
+**Requirements:** Windows 10/11 (x64) and the [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0).
 
 ```powershell
 # Clone repository
@@ -85,30 +87,62 @@ cd SkyPrayer-Live-Wallpaper
 # Build Release
 dotnet build SkyPrayerWallpaper.csproj -c Release -r win-x64
 
-# Publish self-contained portable build
+# Publish self-contained portable release
 dotnet publish SkyPrayerWallpaper.csproj -c Release -r win-x64 --self-contained true -p:PublishReadyToRun=true -p:DebugType=none -p:DebugSymbols=false -o .\publish
-```
 
-### Automated Self-Test
-```powershell
+# Run automated self-test
 .\publish\SkyPrayerWallpaper.exe --self-test
-```
 
-### Desktop Astronomy Unit Checks
-```powershell
+# Run astronomy math checks
 node .\tests\verify_astronomy.mjs
 ```
 
+</details>
+
+</div>
+
 ---
 
-## 🙏 Credits & Data Sources
+<a id="arabic-guide"></a>
 
-- **Lunar Albedo & Elevation Textures:** Public-domain NASA LRO data via [NASA Scientific Visualization Studio #4720](https://svs.gsfc.nasa.gov/4720)
-- **Weather & Geocoding:** [Open-Meteo API](https://open-meteo.com/) (free, no API key required)
-- **Islamic Prayer Times & Hijri Calendar:** [Aladhan API](https://aladhan.com/prayer-times-api)
-- **3D Rendering:** [Three.js](https://threejs.org/) (`r170`, bundled locally)
-- **Host Shell:** .NET 8 + Microsoft Edge WebView2
+<div dir="rtl" align="right">
 
-## 📄 License
+## الدليل بالعربية
 
-Distributed under the **MIT License**. See [LICENSE](LICENSE) for more information.
+خلفية سطح مكتب حية ثلاثية الأبعاد لويندوز <bdi>10/11</bdi> تعمل بخفة تامة خلف الأيقونات، مع قمر وشمس ثلاثي الأبعاد بخرائط <bdi>NASA</bdi> الأصلية، وطقس لحظي، ومواقيت الصلاة وعدّاد الإقامة بعد الأذان. النسخة مستقلة بالكامل ولا تحتاج إلى تثبيت <code dir="ltr">.NET</code> أو أي مفاتيح <bdi>API</bdi>.
+
+### طريقة التحميل والتشغيل في 3 خطوات
+
+1. **التحميل:** اضغط على زر التحميل الأخضر في أعلى الصفحة لتنزيل الملف <code dir="ltr">SkyPrayerWallpaper_Win11_x64.zip</code>.
+2. **فك الضغط:** فك ضغط الملف بالكامل داخل مجلد ثابت على جهازك، مثل <code dir="ltr">D:\SkyPrayerWallpaper</code>.
+3. **التشغيل:** افتح الملف <code dir="ltr">SkyPrayerWallpaper.exe</code> ليعمل فوراً كخلفية حية خلف أيقونات سطح المكتب مع أيقونة الهلال بجانب الساعة.
+
+### ملاحظات مهمة
+
+- **رسالة الحماية:** إذا ظهرت لك نافذة <bdi>Windows SmartScreen</bdi> عند أول تشغيل، اضغط <code dir="ltr">More info</code> ثم <code dir="ltr">Run anyway</code>.
+- **فتح الإعدادات:** ابحث عن <code dir="ltr">SkyPrayer</code> في قائمة <bdi>Start</bdi>، أو اضغط كليك يمين على أيقونة الهلال بجانب الساعة في أي وقت.
+- **تحديد الموقع:** يحدد التطبيق مدينتك تلقائياً عبر خدمة موقع ويندوز (<code dir="ltr">Wi-Fi</code>)؛ وإذا كانت الخدمة متوقفة ستفتح نافذة الإعدادات مرة واحدة لاختيار مدينتك يدوياً.
+- **توفير البطارية وكارت الشاشة:** يتوقف الرسم تلقائياً بالكامل (<code dir="ltr">0% GPU</code>) عند فتح أي لعبة أو برنامج بملء الشاشة أو تفعيل وضع توفير الطاقة، ويدعم شاشات <code dir="ltr">4K</code> بوضوح تام.
+
+### أبرز المميزات
+
+- قمر ثلاثي الأبعاد بخرائط <bdi>NASA LRO</bdi> بدقة <code dir="ltr">2K</code> مع الطور الفلكي الحقيقي وظلال الفوهات، وشمس ثلاثية الأبعاد بهالة متوهجة.
+- طقس لحظي من <bdi>Open-Meteo</bdi> مع غيوم متعددة الطبقات وأمطار وبرق وضباب وشريط توقعات للساعات القادمة.
+- مواقيت الصلاة الشهرية من <bdi>Aladhan</bdi> مع التاريخ الهجري وإمكانية تعديل يوم الرؤية (<code dir="ltr">±2</code> يوم)، وعدّاد وإشعارات الإقامة بعد الأذان.
+- عمل مستمر عند انقطاع الإنترنت اعتماداً على الكاش المحلي <code dir="ltr">cache.json</code> دون الحاجة إلى أي اتصال خارجي لملفات التصميم أو الرسوميات.
+
+</div>
+
+---
+
+<div align="center">
+
+<sub>
+  Credits: <a href="https://svs.gsfc.nasa.gov/4720">NASA SVS #4720</a> &bull;
+  <a href="https://open-meteo.com/">Open-Meteo</a> &bull;
+  <a href="https://aladhan.com/prayer-times-api">Aladhan API</a> &bull;
+  <a href="https://threejs.org/">Three.js</a> &bull;
+  <a href="LICENSE">MIT License</a>
+</sub>
+
+</div>
