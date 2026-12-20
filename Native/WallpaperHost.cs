@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using SkyPrayerWallpaper.Services;
 
@@ -68,8 +69,7 @@ public sealed class WallpaperHost
     public static bool IsDesktopShellReady()
     {
         var info = InspectDesktopHierarchy();
-        return info.Progman != IntPtr.Zero
-            && (info.DefViewInProgman != IntPtr.Zero || info.TopLevelDefView != IntPtr.Zero);
+        return info.DefViewInProgman != IntPtr.Zero || info.TopLevelDefView != IntPtr.Zero;
     }
 
     public async Task<bool> AttachWithRetryAsync(
@@ -146,26 +146,52 @@ public sealed class WallpaperHost
             if (info.SiblingWorkerW != IntPtr.Zero)
             {
                 PrepareAsEmbeddedWallpaperWindow(windowHandle);
-                NativeMethods.SetParent(windowHandle, info.SiblingWorkerW);
 
-                var pt = new NativeMethods.POINT { X = targetScreenBounds.Left, Y = targetScreenBounds.Top };
-                NativeMethods.ScreenToClient(info.SiblingWorkerW, ref pt);
+                var prevParent = NativeMethods.SetParent(windowHandle, info.SiblingWorkerW);
+                var setParentErr = Marshal.GetLastWin32Error();
+                if (prevParent == IntPtr.Zero)
+                {
+                    Logger.Log($"WallpaperHost.Attach: SetParent returned NULL on OSBuild={osBuild} (WorkerW=0x{info.SiblingWorkerW:X}, LastWin32Error={setParentErr}).");
+                }
+
+                var rect = new NativeMethods.RECT
+                {
+                    Left = targetScreenBounds.Left,
+                    Top = targetScreenBounds.Top,
+                    Right = targetScreenBounds.Right,
+                    Bottom = targetScreenBounds.Bottom
+                };
+                NativeMethods.MapWindowPoints(IntPtr.Zero, info.SiblingWorkerW, ref rect, 2);
 
                 NativeMethods.SetWindowPos(
                     windowHandle,
-                    NativeMethods.HWND_BOTTOM,
-                    pt.X, pt.Y,
-                    targetScreenBounds.Width, targetScreenBounds.Height,
-                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+                    IntPtr.Zero,
+                    rect.Left,
+                    rect.Top,
+                    rect.Right - rect.Left,
+                    rect.Bottom - rect.Top,
+                    NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
+
+                var actualParent = NativeMethods.GetAncestor(windowHandle, NativeMethods.GA_PARENT);
+                if (actualParent != info.SiblingWorkerW)
+                {
+                    NativeMethods.ShowWindow(windowHandle, NativeMethods.SW_HIDE);
+                    AttachedParent = IntPtr.Zero;
+                    ShellDefViewHandle = IntPtr.Zero;
+                    Mode = "Detached";
+                    Logger.Log($"WallpaperHost.Attach: SAFETY HIDE on OSBuild={osBuild} — GetAncestor(GA_PARENT)=0x{actualParent:X} != WorkerW=0x{info.SiblingWorkerW:X} (SetParentLastError={setParentErr}).");
+                    return false;
+                }
 
                 AttachedParent = info.SiblingWorkerW;
                 ShellDefViewHandle = info.TopLevelDefView != IntPtr.Zero ? info.TopLevelDefView : info.DefViewInProgman;
                 Mode = "Classic-Sibling-WorkerW";
-                Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, WorkerW=0x{info.SiblingWorkerW:X}, DefViewOwner=0x{info.TopLevelDefViewOwner:X}, Bounds={targetScreenBounds})");
-                return NativeMethods.GetParent(windowHandle) == info.SiblingWorkerW;
+                Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, WorkerW=0x{info.SiblingWorkerW:X}, DefViewOwner=0x{info.TopLevelDefViewOwner:X}, ClientRect=({rect.Left},{rect.Top},{rect.Right - rect.Left}x{rect.Bottom - rect.Top}))");
+                return true;
             }
 
-            Logger.Log($"WallpaperHost.Attach: sibling WorkerW not ready on OSBuild={osBuild} (Progman=0x{progman:X}, TopLevelDefViewOwner=0x{info.TopLevelDefViewOwner:X}); refusing to parent to Progman so desktop icons stay visible.");
+            NativeMethods.ShowWindow(windowHandle, NativeMethods.SW_HIDE);
+            Logger.Log($"WallpaperHost.Attach: sibling WorkerW not ready on OSBuild={osBuild} (Progman=0x{progman:X}, TopLevelDefViewOwner=0x{info.TopLevelDefViewOwner:X}); hidden and refusing to parent to Progman so desktop icons stay visible.");
             return false;
         }
 
@@ -186,34 +212,59 @@ public sealed class WallpaperHost
                 targetScreenBounds.Width, targetScreenBounds.Height,
                 NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
 
+            var actualParent = NativeMethods.GetAncestor(windowHandle, NativeMethods.GA_PARENT);
             AttachedParent = progman;
             ShellDefViewHandle = info.DefViewInProgman;
             Mode = "Win11-24H2-Progman";
-            Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, Progman=0x{progman:X}, DefView=0x{info.DefViewInProgman:X}, ChildWorkerW=0x{info.ChildWorkerWInProgman:X}, Bounds={targetScreenBounds})");
-            return NativeMethods.GetParent(windowHandle) == progman;
+            Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, Progman=0x{progman:X}, DefView=0x{info.DefViewInProgman:X}, ChildWorkerW=0x{info.ChildWorkerWInProgman:X}, Ancestor=0x{actualParent:X}, Bounds={targetScreenBounds})");
+            return actualParent == progman;
         }
 
         // Branch B (Win11 24H2+ fallback if classic sibling WorkerW layout is active).
         if (info.TopLevelDefViewOwner != IntPtr.Zero && info.SiblingWorkerW != IntPtr.Zero)
         {
             PrepareAsEmbeddedWallpaperWindow(windowHandle);
-            NativeMethods.SetParent(windowHandle, info.SiblingWorkerW);
+            var prevParent = NativeMethods.SetParent(windowHandle, info.SiblingWorkerW);
+            var setParentErr = Marshal.GetLastWin32Error();
+            if (prevParent == IntPtr.Zero)
+            {
+                Logger.Log($"WallpaperHost.Attach(BranchB): SetParent returned NULL (WorkerW=0x{info.SiblingWorkerW:X}, LastWin32Error={setParentErr}).");
+            }
 
-            var pt = new NativeMethods.POINT { X = targetScreenBounds.Left, Y = targetScreenBounds.Top };
-            NativeMethods.ScreenToClient(info.SiblingWorkerW, ref pt);
+            var rect = new NativeMethods.RECT
+            {
+                Left = targetScreenBounds.Left,
+                Top = targetScreenBounds.Top,
+                Right = targetScreenBounds.Right,
+                Bottom = targetScreenBounds.Bottom
+            };
+            NativeMethods.MapWindowPoints(IntPtr.Zero, info.SiblingWorkerW, ref rect, 2);
 
             NativeMethods.SetWindowPos(
                 windowHandle,
-                NativeMethods.HWND_BOTTOM,
-                pt.X, pt.Y,
-                targetScreenBounds.Width, targetScreenBounds.Height,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+                IntPtr.Zero,
+                rect.Left,
+                rect.Top,
+                rect.Right - rect.Left,
+                rect.Bottom - rect.Top,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_FRAMECHANGED | NativeMethods.SWP_SHOWWINDOW);
+
+            var actualParent = NativeMethods.GetAncestor(windowHandle, NativeMethods.GA_PARENT);
+            if (actualParent != info.SiblingWorkerW)
+            {
+                NativeMethods.ShowWindow(windowHandle, NativeMethods.SW_HIDE);
+                AttachedParent = IntPtr.Zero;
+                ShellDefViewHandle = IntPtr.Zero;
+                Mode = "Detached";
+                Logger.Log($"WallpaperHost.Attach(BranchB): SAFETY HIDE — GetAncestor(GA_PARENT)=0x{actualParent:X} != WorkerW=0x{info.SiblingWorkerW:X}.");
+                return false;
+            }
 
             AttachedParent = info.SiblingWorkerW;
             ShellDefViewHandle = info.TopLevelDefView;
             Mode = "Classic-Sibling-WorkerW";
             Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, WorkerW=0x{info.SiblingWorkerW:X}, DefViewOwner=0x{info.TopLevelDefViewOwner:X}, Bounds={targetScreenBounds})");
-            return NativeMethods.GetParent(windowHandle) == info.SiblingWorkerW;
+            return true;
         }
 
         // Branch C (Win11 24H2+ only): Fallback directly under child WorkerW or Progman at HWND_BOTTOM.
@@ -242,25 +293,47 @@ public sealed class WallpaperHost
     {
         if (windowHandle == IntPtr.Zero || AttachedParent == IntPtr.Zero) return;
 
-        var pt = new NativeMethods.POINT { X = targetScreenBounds.Left, Y = targetScreenBounds.Top };
-        NativeMethods.ScreenToClient(AttachedParent, ref pt);
+        var rect = new NativeMethods.RECT
+        {
+            Left = targetScreenBounds.Left,
+            Top = targetScreenBounds.Top,
+            Right = targetScreenBounds.Right,
+            Bottom = targetScreenBounds.Bottom
+        };
+        NativeMethods.MapWindowPoints(IntPtr.Zero, AttachedParent, ref rect, 2);
+
+        if (Mode == "Classic-Sibling-WorkerW")
+        {
+            NativeMethods.SetWindowPos(
+                windowHandle,
+                IntPtr.Zero,
+                rect.Left,
+                rect.Top,
+                rect.Right - rect.Left,
+                rect.Bottom - rect.Top,
+                NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+            return;
+        }
 
         var insertAfter = Mode == "Win11-24H2-Progman" && ShellDefViewHandle != IntPtr.Zero && NativeMethods.IsWindow(ShellDefViewHandle)
             ? ShellDefViewHandle
             : NativeMethods.HWND_BOTTOM;
 
-        var flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-
         NativeMethods.SetWindowPos(
-            windowHandle, insertAfter, pt.X, pt.Y,
-            targetScreenBounds.Width, targetScreenBounds.Height, flags);
+            windowHandle,
+            insertAfter,
+            rect.Left,
+            rect.Top,
+            rect.Right - rect.Left,
+            rect.Bottom - rect.Top,
+            NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
     }
 
     public bool IsStillAttached(IntPtr windowHandle)
     {
         if (windowHandle == IntPtr.Zero || AttachedParent == IntPtr.Zero) return false;
         if (!NativeMethods.IsWindow(AttachedParent)) return false;
-        if (NativeMethods.GetParent(windowHandle) != AttachedParent) return false;
+        if (NativeMethods.GetAncestor(windowHandle, NativeMethods.GA_PARENT) != AttachedParent) return false;
 
         if (Mode == "Win11-24H2-Progman" && ShellDefViewHandle != IntPtr.Zero && !NativeMethods.IsWindow(ShellDefViewHandle))
             return false;
@@ -311,8 +384,13 @@ public sealed class WallpaperHost
     private static void PrepareAsEmbeddedWallpaperWindow(IntPtr hwnd)
     {
         var style = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE);
-        style &= ~NativeMethods.WS_POPUP;
-        style |= NativeMethods.WS_CHILD | NativeMethods.WS_VISIBLE;
+        style &= ~(NativeMethods.WS_POPUP |
+                   NativeMethods.WS_CAPTION |
+                   NativeMethods.WS_THICKFRAME |
+                   NativeMethods.WS_MINIMIZEBOX |
+                   NativeMethods.WS_MAXIMIZEBOX |
+                   NativeMethods.WS_SYSMENU);
+        style |= NativeMethods.WS_CHILD | NativeMethods.WS_VISIBLE | NativeMethods.WS_CLIPSIBLINGS;
         NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_STYLE, style);
 
         var exStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);

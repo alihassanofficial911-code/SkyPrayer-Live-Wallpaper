@@ -215,11 +215,16 @@ public sealed class WallpaperForm : Form
 
         // Attach strictly behind desktop icons (30s retry window on cold boot, 15s otherwise)
         var maxWaitMs = isStartupLaunch ? 30_000 : 15_000;
-        await _host.AttachWithRetryAsync(
+        var attached = await _host.AttachWithRetryAsync(
             Handle,
             () => ComputeTargetBounds(_multiMonitorSpan),
             maxWaitMs: maxWaitMs,
             pollIntervalMs: 500);
+        if (!attached)
+        {
+            Hide();
+            Logger.Log("WallpaperForm.InitializeAsync: attach failed; keeping form hidden so desktop icons remain visible.");
+        }
         _watchdogTimer.Start();
         _dayWatchTimer.Start();
         ScheduleNextMidnightTick();
@@ -395,7 +400,11 @@ public sealed class WallpaperForm : Form
     {
         if (!IsHandleCreated || IsDisposed) return;
         var bounds = ComputeTargetBounds(_multiMonitorSpan);
-        _host.Attach(Handle, bounds);
+        if (!_host.Attach(Handle, bounds))
+        {
+            Hide();
+            Logger.Log("WallpaperForm.ReattachWallpaper: attach failed; keeping form hidden so desktop icons remain visible.");
+        }
     }
 
     private void PostRawMessage(string json)
