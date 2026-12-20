@@ -11,12 +11,13 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>SkyPrayerWallpaper</AssemblyName>
     <RootNamespace>SkyPrayerWallpaper</RootNamespace>
-    <Version>1.0.2</Version>
+    <Version>1.1.0</Version>
     <Authors>SkyPrayer Live Wallpaper</Authors>
     <Company>SkyPrayer</Company>
     <Product>SkyPrayer Live Wallpaper</Product>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <ApplicationIcon>assets\app.ico</ApplicationIcon>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Universal\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
