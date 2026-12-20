@@ -70,7 +70,7 @@ namespace SkyPrayerUniversal
                     Thread.Sleep(2500);
                 }
 
-                AppLogger.Info($"Starting SkyPrayerUniversal v1.1.1 (OS={Environment.OSVersion.VersionString}, CLR={Environment.Version}, BaseDir={AppContext.BaseDirectory})");
+                AppLogger.Info($"Starting SkyPrayerUniversal v1.2.0 (OS={Environment.OSVersion.VersionString}, CLR={Environment.Version}, BaseDir={AppContext.BaseDirectory})");
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayAppContext(isSettings, openEvent));
@@ -124,20 +124,34 @@ namespace SkyPrayerUniversal
                 var duringAsr = DataServices.EvaluateSchedule(day, day, s, new DateTime(2026, 12, 20, 14, 55, 0));
                 return !atSunrise.IsIqamaMode && duringAsr.IsIqamaMode && duringAsr.ActiveIqamaPrayer.Key == "Asr" && Math.Abs(duringAsr.TimeUntilIqama.TotalMinutes - 10.0) < 0.01;
             });
-            Check("GDI+ 1366x768 Night render", () =>
+            Check("Layer A sky-only 1366x768 render", () =>
             {
                 var ctx = new RenderContext { Width = 1366, Height = 768, WorkingAreaBottom = 728, Preview = PreviewScene.FullMoon, TodayPrayers = SamplePrayerDay() };
-                using (var bmp = NativeWallpaperRenderer.Render(ctx))
+                using (var bmp = NativeWallpaperRenderer.RenderSkyOnly(ctx))
                 {
                     return bmp.Width == 1366 && bmp.Height == 768;
                 }
             });
-            Check("GDI+ 1366x768 Day Iqama render", () =>
+            Check("Layer B HUD strip (32bppPArgb alpha)", () =>
             {
                 var ctx = new RenderContext { Width = 1366, Height = 768, WorkingAreaBottom = 728, Preview = PreviewScene.IqamaPreview, TodayPrayers = SamplePrayerDay() };
-                using (var bmp = NativeWallpaperRenderer.Render(ctx))
+                var (sw, sh) = HudRenderer.ComputeStripSize(1366, 728);
+                using (var hud = HudRenderer.RenderStrip(ctx, sw, sh))
                 {
-                    return bmp.Width == 1366 && bmp.Height == 768;
+                    return hud.Width == sw && hud.Height == sh &&
+                           hud.PixelFormat == PixelFormat.Format32bppPArgb &&
+                           hud.GetPixel(4, sh / 2).A == 0 && // Open sky gap stays 100% transparent
+                           hud.GetPixel(sw / 2, 60).A > 150; // Top Clock card is visible
+                }
+            });
+            Check("Composite 1366x768 Night + Day Iqama", () =>
+            {
+                var ctxN = new RenderContext { Width = 1366, Height = 768, WorkingAreaBottom = 728, Preview = PreviewScene.FullMoon, TodayPrayers = SamplePrayerDay() };
+                var ctxD = new RenderContext { Width = 1366, Height = 768, WorkingAreaBottom = 728, Preview = PreviewScene.IqamaPreview, TodayPrayers = SamplePrayerDay() };
+                using (var n = NativeWallpaperRenderer.RenderComposite(ctxN))
+                using (var d = NativeWallpaperRenderer.RenderComposite(ctxD))
+                {
+                    return n.Width == 1366 && d.Height == 768;
                 }
             });
 
@@ -150,19 +164,19 @@ namespace SkyPrayerUniversal
             Directory.CreateDirectory(outDir);
             var day = SamplePrayerDay();
             var settings = new AppSettings { CityName = "القاهرة، مصر", Language = "ar", EnableIqamaCountdown = true, IqamaAsrMinutes = 15 };
-            var weatherNight = new WeatherData { TemperatureC = 14, ApparentTemperatureC = 13, HumidityPercent = 66, WindSpeedKmh = 12, WeatherCode = 3, CloudCover = 85, IsDay = false, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
+            var weatherNight = new WeatherData { TemperatureC = 11, ApparentTemperatureC = 10, HumidityPercent = 72, WindSpeedKmh = 9, WeatherCode = 3, CloudCover = 82, IsDay = false, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
             var weatherDay = new WeatherData { TemperatureC = 23, ApparentTemperatureC = 22, HumidityPercent = 42, WindSpeedKmh = 14, WeatherCode = 2, CloudCover = 38, IsDay = true, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
 
             var nightCtx = new RenderContext
             {
                 Width = 1366, Height = 768, WorkingAreaBottom = 728,
-                Now = new DateTime(2026, 12, 20, 22, 49, 0),
+                Now = new DateTime(2026, 12, 20, 23, 6, 54),
                 Settings = settings, Weather = weatherNight,
                 TodayPrayers = day, TomorrowPrayers = day,
                 Preview = PreviewScene.Real
             };
             string nightPath = Path.Combine(outDir, "universal_night_1366x768.png");
-            using (var bmp = NativeWallpaperRenderer.Render(nightCtx)) bmp.Save(nightPath, ImageFormat.Png);
+            using (var bmp = NativeWallpaperRenderer.RenderComposite(nightCtx)) bmp.Save(nightPath, ImageFormat.Png);
 
             var dayCtx = new RenderContext
             {
@@ -173,7 +187,7 @@ namespace SkyPrayerUniversal
                 Preview = PreviewScene.IqamaPreview
             };
             string dayPath = Path.Combine(outDir, "universal_day_iqama_1366x768.png");
-            using (var bmp = NativeWallpaperRenderer.Render(dayCtx)) bmp.Save(dayPath, ImageFormat.Png);
+            using (var bmp = NativeWallpaperRenderer.RenderComposite(dayCtx)) bmp.Save(dayPath, ImageFormat.Png);
 
             Console.WriteLine("SAVED: " + nightPath);
             Console.WriteLine("SAVED: " + dayPath);

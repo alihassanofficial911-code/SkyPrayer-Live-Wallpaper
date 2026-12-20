@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Net.NetworkInformation;
@@ -15,7 +14,8 @@ namespace SkyPrayerUniversal
     {
         private readonly NotifyIcon _tray;
         private readonly System.Windows.Forms.Timer _tickTimer;
-        private readonly System.Windows.Forms.Timer _renderTimer;
+        private readonly System.Windows.Forms.Timer _wallpaperTimer;
+        private readonly HudOverlayForm _hudForm;
         private readonly HashSet<string> _firedNotifications = new HashSet<string>();
         private readonly bool _openSettingsOnStart;
         private readonly bool _isFirstRun;
@@ -26,9 +26,10 @@ namespace SkyPrayerUniversal
         private AppCacheData _cache;
         private PreviewScene _preview = PreviewScene.Real;
         private DateTime _lastWeatherRefreshUtc = DateTime.MinValue;
-        private DateTime _lastRenderedDate = DateTime.MinValue;
+        private DateTime _lastDateChecked = DateTime.MinValue;
         private bool _isOffline;
         private bool _isRefreshingData;
+        private bool _sessionLocked;
         private bool _settingsOpen;
         private SettingsDialog _activeDialog;
         private bool _exiting;
@@ -59,11 +60,16 @@ namespace SkyPrayerUniversal
             };
             _tray.DoubleClick += (s, e) => OpenSettings();
 
-            SystemEvents.DisplaySettingsChanged += OnDisplayOrPowerChanged;
+            // Layer B: Click-through, per-pixel-alpha Win32 layered desktop HUD widget
+            _hudForm = new HudOverlayForm();
+            _hudForm.Show();
+            _hudForm.EnsureVisibleAtBottom();
+
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
             SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
             NetworkChange.NetworkAddressChanged += OnNetworkChanged;
 
-            // Listen for --settings IPC signal from second launches
             if (_openSettingsEvent != null)
             {
                 ThreadPool.RegisterWaitForSingleObject(_openSettingsEvent, (state, timedOut) =>
@@ -75,20 +81,24 @@ namespace SkyPrayerUniversal
                 }, null, -1, false);
             }
 
-            // Lightweight 1-second timer strictly for notifications, midnight rollover, and 15-min weather sync
+            // Layer A Timer: Refresh Sky-only native wallpaper every 5 minutes (0% GPU, zero flicker)
+            _wallpaperTimer = new System.Windows.Forms.Timer { Interval = 5 * 60 * 1000 };
+            _wallpaperTimer.Tick += (s, e) =>
+            {
+                if (!_exiting && !_sessionLocked) RenderAndApplyWallpaperNow();
+            };
+            _wallpaperTimer.Start();
+
+            // Layer B Timer: 1-second live HH:MM:SS HUD tick + notifications + Win+D recovery
             _tickTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _tickTimer.Tick += OnTick;
             _tickTimer.Start();
 
-            // Exact minute-boundary wallpaper refresh timer (second == 0 + 250ms buffer) — 0% GPU, zero flicker
-            _renderTimer = new System.Windows.Forms.Timer();
-            _renderTimer.Tick += OnMinuteBoundaryRender;
+            // Initial immediate render of both layers
+            RenderAndApplyWallpaperNow();
+            RenderHudNow();
+            _lastDateChecked = DateTime.Now.Date;
 
-            // Render immediately from cached/default data so desktop lights up in <1 second
-            RenderAndApplyNow();
-            ScheduleNextMinuteRender();
-
-            // Kick off background live sync + optional auto-location
             Task.Run(StartupSyncAsync);
 
             if (_openSettingsOnStart)
@@ -151,7 +161,8 @@ namespace SkyPrayerUniversal
             {
                 _preview = scene;
                 _tray.ContextMenuStrip = BuildContextMenu();
-                RenderAndApplyNow();
+                RenderAndApplyWallpaperNow();
+                RenderHudNow();
             };
             parent.DropDownItems.Add(item);
         }
@@ -181,7 +192,6 @@ namespace SkyPrayerUniversal
 
                 await RefreshLiveDataAsync(force: true).ConfigureAwait(false);
 
-                // First-run friend experience: open Settings once if location wasn't auto-detected
                 if (_isFirstRun && !detected && !_openSettingsOnStart)
                 {
                     JsonStore.Save(AppPaths.SettingsPath, _settings);
@@ -228,13 +238,17 @@ namespace SkyPrayerUniversal
                 }
 
                 JsonStore.Save(AppPaths.CachePath, _cache);
-                _uiSync.Post(_ => RenderAndApplyNow(), null);
+                _uiSync.Post(_ =>
+                {
+                    RenderAndApplyWallpaperNow();
+                    RenderHudNow();
+                }, null);
             }
             catch (Exception ex)
             {
                 _isOffline = true;
                 AppLogger.Warn("Live sync offline/failed: " + ex.Message);
-                _uiSync.Post(_ => RenderAndApplyNow(), null);
+                _uiSync.Post(_ => RenderHudNow(), null);
             }
             finally
             {
@@ -248,10 +262,11 @@ namespace SkyPrayerUniversal
             DateTime now = DateTime.Now;
 
             // Midnight rollover
-            if (_lastRenderedDate != DateTime.MinValue && now.Date != _lastRenderedDate.Date)
+            if (_lastDateChecked != DateTime.MinValue && now.Date != _lastDateChecked.Date)
             {
+                _lastDateChecked = now.Date;
                 _firedNotifications.Clear();
-                Task.Run(() => RefreshLiveDataAsync(force: now.Month != _lastRenderedDate.Month));
+                Task.Run(() => RefreshLiveDataAsync(force: now.Month != _lastDateChecked.Month));
             }
 
             // 15-minute weather refresh
@@ -260,27 +275,16 @@ namespace SkyPrayerUniversal
                 Task.Run(() => RefreshLiveDataAsync(force: false));
             }
 
-            // Notification checks (Adhan + 10 min reminder + Iqama)
+            // Adhan, 10-min reminder, and Iqama balloon notifications
             var (today, tomorrow) = GetTodayAndTomorrow();
             var schedule = DataServices.EvaluateSchedule(today, tomorrow, _settings, now);
             CheckNotifications(schedule, now);
-        }
 
-        private void OnMinuteBoundaryRender(object sender, EventArgs e)
-        {
-            if (_exiting) return;
-            _renderTimer.Stop();
-            RenderAndApplyNow();
-            ScheduleNextMinuteRender();
-        }
+            // Pause 1-second HUD redraw automatically when locked or covered by fullscreen/maximized app (0% CPU / 0% GPU)
+            if (_sessionLocked || _hudForm.IsDesktopOccluded()) return;
 
-        private void ScheduleNextMinuteRender()
-        {
-            if (_exiting) return;
-            DateTime now = DateTime.Now;
-            int delayMs = Math.Max(500, 60000 - (now.Second * 1000 + now.Millisecond) + 250);
-            _renderTimer.Interval = delayMs;
-            _renderTimer.Start();
+            _hudForm.EnsureVisibleAtBottom();
+            RenderHudNow();
         }
 
         private void CheckNotifications(ScheduleEvaluation schedule, DateTime now)
@@ -298,8 +302,7 @@ namespace SkyPrayerUniversal
                     double diffMin = (item.Time - now).TotalMinutes;
                     if (diffMin > 9.0 && diffMin <= 10.1)
                     {
-                        string key = dateKey + ":pre:" + item.Key;
-                        if (_firedNotifications.Add(key))
+                        if (_firedNotifications.Add(dateKey + ":pre:" + item.Key))
                         {
                             ShowBalloon(
                                 en ? "Upcoming Prayer: " + name : "اقتربت صلاة " + name,
@@ -313,8 +316,7 @@ namespace SkyPrayerUniversal
                     double secSince = (now - item.Time).TotalSeconds;
                     if (secSince >= 0 && secSince < 30)
                     {
-                        string key = dateKey + ":adhan:" + item.Key;
-                        if (_firedNotifications.Add(key))
+                        if (_firedNotifications.Add(dateKey + ":adhan:" + item.Key))
                         {
                             int iqMins = _settings.EnableIqamaCountdown ? _settings.GetIqamaMinutes(item.Key) : 0;
                             string body = iqMins > 0
@@ -332,12 +334,10 @@ namespace SkyPrayerUniversal
                     int iqMins = _settings.GetIqamaMinutes(item.Key);
                     if (iqMins > 0)
                     {
-                        DateTime iqTime = item.Time.AddMinutes(iqMins);
-                        double secSinceIq = (now - iqTime).TotalSeconds;
+                        double secSinceIq = (now - item.Time.AddMinutes(iqMins)).TotalSeconds;
                         if (secSinceIq >= 0 && secSinceIq < 30)
                         {
-                            string key = dateKey + ":iqama:" + item.Key;
-                            if (_firedNotifications.Add(key))
+                            if (_firedNotifications.Add(dateKey + ":iqama:" + item.Key))
                             {
                                 ShowBalloon(
                                     en ? $"Iqama time for {name}" : $"حان الآن وقت إقامة صلاة {name}",
@@ -351,50 +351,59 @@ namespace SkyPrayerUniversal
 
         private void ShowBalloon(string title, string body)
         {
-            try
-            {
-                _tray.ShowBalloonTip(7000, title, body, ToolTipIcon.Info);
-            }
+            try { _tray.ShowBalloonTip(7000, title, body, ToolTipIcon.Info); }
             catch { }
         }
 
-        private void RenderAndApplyNow()
+        private RenderContext BuildRenderContext()
+        {
+            var screen = Screen.PrimaryScreen;
+            var (today, tomorrow) = GetTodayAndTomorrow();
+            return new RenderContext
+            {
+                Width = screen.Bounds.Width,
+                Height = screen.Bounds.Height,
+                WorkingAreaBottom = screen.WorkingArea.Bottom - screen.Bounds.Top,
+                Now = DateTime.Now,
+                Settings = _settings,
+                Weather = _cache.Weather ?? new WeatherData(),
+                TodayPrayers = today,
+                TomorrowPrayers = tomorrow,
+                IsOffline = _isOffline,
+                Preview = _preview
+            };
+        }
+
+        private void RenderAndApplyWallpaperNow()
         {
             try
             {
-                var screen = Screen.PrimaryScreen;
-                DateTime now = DateTime.Now;
-                var (today, tomorrow) = GetTodayAndTomorrow();
-                var schedule = DataServices.EvaluateSchedule(today, tomorrow, _settings, now);
-
-                var ctx = new RenderContext
-                {
-                    Width = screen.Bounds.Width,
-                    Height = screen.Bounds.Height,
-                    WorkingAreaBottom = screen.WorkingArea.Bottom - screen.Bounds.Top,
-                    Now = now,
-                    Settings = _settings,
-                    Weather = _cache.Weather ?? new WeatherData(),
-                    TodayPrayers = today,
-                    TomorrowPrayers = tomorrow,
-                    IsOffline = _isOffline,
-                    Preview = _preview
-                };
-
-                using (var bmp = NativeWallpaperRenderer.Render(ctx))
+                var ctx = BuildRenderContext();
+                using (var bmp = NativeWallpaperRenderer.RenderSkyOnly(ctx))
                 {
                     NativeWallpaperApplier.ApplyBitmap(bmp);
-                }
-
-                _lastRenderedDate = now.Date;
-                if (_renderTimer != null && !_exiting)
-                {
-                    ScheduleNextMinuteRender();
                 }
             }
             catch (Exception ex)
             {
-                AppLogger.Error("RenderAndApplyNow failed", ex);
+                AppLogger.Error("RenderAndApplyWallpaperNow failed", ex);
+            }
+        }
+
+        private void RenderHudNow()
+        {
+            try
+            {
+                if (_hudForm == null || _hudForm.IsDisposed) return;
+                var ctx = BuildRenderContext();
+                using (var strip = HudRenderer.RenderStrip(ctx, _hudForm.Width, _hudForm.Height))
+                {
+                    _hudForm.UpdateLayeredBitmap(strip);
+                }
+            }
+            catch (Exception ex)
+            {
+                AppLogger.Error("RenderHudNow failed", ex);
             }
         }
 
@@ -429,7 +438,8 @@ namespace SkyPrayerUniversal
                         JsonStore.Save(AppPaths.SettingsPath, _settings);
                         StartupHelper.SetStartWithWindows(_settings.StartWithWindows);
                         _tray.ContextMenuStrip = BuildContextMenu();
-                        RenderAndApplyNow();
+                        RenderAndApplyWallpaperNow();
+                        RenderHudNow();
                         Task.Run(() => RefreshLiveDataAsync(force: true));
                     }
                 }
@@ -441,16 +451,44 @@ namespace SkyPrayerUniversal
             }
         }
 
-        private void OnDisplayOrPowerChanged(object sender, EventArgs e)
+        private void OnDisplayChanged(object sender, EventArgs e)
         {
-            _uiSync.Post(_ => RenderAndApplyNow(), null);
+            _uiSync.Post(_ =>
+            {
+                _hudForm.PositionOnPrimaryScreen();
+                RenderAndApplyWallpaperNow();
+                RenderHudNow();
+                _hudForm.EnsureVisibleAtBottom();
+            }, null);
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (e.Reason == SessionSwitchReason.SessionLock)
+            {
+                _sessionLocked = true;
+            }
+            else if (e.Reason == SessionSwitchReason.SessionUnlock)
+            {
+                _sessionLocked = false;
+                _uiSync.Post(_ =>
+                {
+                    _hudForm.EnsureVisibleAtBottom();
+                    RenderHudNow();
+                }, null);
+            }
         }
 
         private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
         {
             if (e.Mode == PowerModes.Resume)
             {
-                _uiSync.Post(_ => RenderAndApplyNow(), null);
+                _uiSync.Post(_ =>
+                {
+                    _hudForm.PositionOnPrimaryScreen();
+                    RenderAndApplyWallpaperNow();
+                    RenderHudNow();
+                }, null);
                 Task.Run(() => RefreshLiveDataAsync(force: true));
             }
         }
@@ -469,11 +507,19 @@ namespace SkyPrayerUniversal
             _exiting = true;
             _tickTimer.Stop();
             _tickTimer.Dispose();
-            _renderTimer.Stop();
-            _renderTimer.Dispose();
-            SystemEvents.DisplaySettingsChanged -= OnDisplayOrPowerChanged;
+            _wallpaperTimer.Stop();
+            _wallpaperTimer.Dispose();
+
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
             NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
+
+            if (_hudForm != null && !_hudForm.IsDisposed)
+            {
+                _hudForm.Close();
+                _hudForm.Dispose();
+            }
 
             if (_settings.RestoreWallpaperOnExit)
             {
