@@ -15,6 +15,7 @@ namespace SkyPrayerUniversal
     {
         private readonly NotifyIcon _tray;
         private readonly System.Windows.Forms.Timer _tickTimer;
+        private readonly System.Windows.Forms.Timer _renderTimer;
         private readonly HashSet<string> _firedNotifications = new HashSet<string>();
         private readonly bool _openSettingsOnStart;
         private readonly bool _isFirstRun;
@@ -26,7 +27,6 @@ namespace SkyPrayerUniversal
         private PreviewScene _preview = PreviewScene.Real;
         private DateTime _lastWeatherRefreshUtc = DateTime.MinValue;
         private DateTime _lastRenderedDate = DateTime.MinValue;
-        private int _lastRenderedMinuteKey = -1;
         private bool _isOffline;
         private bool _isRefreshingData;
         private bool _settingsOpen;
@@ -75,13 +75,18 @@ namespace SkyPrayerUniversal
                 }, null, -1, false);
             }
 
-            // Smart 1-second lightweight clock check (renders wallpaper only once per minute, or every 15s during active Iqama)
+            // Lightweight 1-second timer strictly for notifications, midnight rollover, and 15-min weather sync
             _tickTimer = new System.Windows.Forms.Timer { Interval = 1000 };
             _tickTimer.Tick += OnTick;
             _tickTimer.Start();
 
+            // Exact minute-boundary wallpaper refresh timer (second == 0 + 250ms buffer) — 0% GPU, zero flicker
+            _renderTimer = new System.Windows.Forms.Timer();
+            _renderTimer.Tick += OnMinuteBoundaryRender;
+
             // Render immediately from cached/default data so desktop lights up in <1 second
             RenderAndApplyNow();
+            ScheduleNextMinuteRender();
 
             // Kick off background live sync + optional auto-location
             Task.Run(StartupSyncAsync);
@@ -259,17 +264,23 @@ namespace SkyPrayerUniversal
             var (today, tomorrow) = GetTodayAndTomorrow();
             var schedule = DataServices.EvaluateSchedule(today, tomorrow, _settings, now);
             CheckNotifications(schedule, now);
+        }
 
-            // Smart render cadence: every 60s on exact minute boundary, OR every 15s during active Iqama countdown
-            bool activeIqama = schedule.IsIqamaMode || _preview == PreviewScene.IqamaPreview;
-            int bucket = activeIqama
-                ? (now.Hour * 3600 + now.Minute * 60 + now.Second) / 15
-                : (now.Hour * 60 + now.Minute);
+        private void OnMinuteBoundaryRender(object sender, EventArgs e)
+        {
+            if (_exiting) return;
+            _renderTimer.Stop();
+            RenderAndApplyNow();
+            ScheduleNextMinuteRender();
+        }
 
-            if (bucket != _lastRenderedMinuteKey)
-            {
-                RenderAndApplyNow();
-            }
+        private void ScheduleNextMinuteRender()
+        {
+            if (_exiting) return;
+            DateTime now = DateTime.Now;
+            int delayMs = Math.Max(500, 60000 - (now.Second * 1000 + now.Millisecond) + 250);
+            _renderTimer.Interval = delayMs;
+            _renderTimer.Start();
         }
 
         private void CheckNotifications(ScheduleEvaluation schedule, DateTime now)
@@ -376,10 +387,10 @@ namespace SkyPrayerUniversal
                 }
 
                 _lastRenderedDate = now.Date;
-                bool activeIqama = schedule.IsIqamaMode || _preview == PreviewScene.IqamaPreview;
-                _lastRenderedMinuteKey = activeIqama
-                    ? (now.Hour * 3600 + now.Minute * 60 + now.Second) / 15
-                    : (now.Hour * 60 + now.Minute);
+                if (_renderTimer != null && !_exiting)
+                {
+                    ScheduleNextMinuteRender();
+                }
             }
             catch (Exception ex)
             {
@@ -458,6 +469,8 @@ namespace SkyPrayerUniversal
             _exiting = true;
             _tickTimer.Stop();
             _tickTimer.Dispose();
+            _renderTimer.Stop();
+            _renderTimer.Dispose();
             SystemEvents.DisplaySettingsChanged -= OnDisplayOrPowerChanged;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             NetworkChange.NetworkAddressChanged -= OnNetworkChanged;

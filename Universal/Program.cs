@@ -70,7 +70,7 @@ namespace SkyPrayerUniversal
                     Thread.Sleep(2500);
                 }
 
-                AppLogger.Info($"Starting SkyPrayerUniversal v1.1.0 (OS={Environment.OSVersion.VersionString}, CLR={Environment.Version}, BaseDir={AppContext.BaseDirectory})");
+                AppLogger.Info($"Starting SkyPrayerUniversal v1.1.1 (OS={Environment.OSVersion.VersionString}, CLR={Environment.Version}, BaseDir={AppContext.BaseDirectory})");
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new TrayAppContext(isSettings, openEvent));
@@ -150,16 +150,16 @@ namespace SkyPrayerUniversal
             Directory.CreateDirectory(outDir);
             var day = SamplePrayerDay();
             var settings = new AppSettings { CityName = "القاهرة، مصر", Language = "ar", EnableIqamaCountdown = true, IqamaAsrMinutes = 15 };
-            var weatherNight = new WeatherData { TemperatureC = 16, ApparentTemperatureC = 15, HumidityPercent = 58, WindSpeedKmh = 11, WeatherCode = 0, CloudCover = 8, IsDay = false, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
-            var weatherDay = new WeatherData { TemperatureC = 23, ApparentTemperatureC = 22, HumidityPercent = 42, WindSpeedKmh = 14, WeatherCode = 1, CloudCover = 12, IsDay = true, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
+            var weatherNight = new WeatherData { TemperatureC = 14, ApparentTemperatureC = 13, HumidityPercent = 66, WindSpeedKmh = 12, WeatherCode = 3, CloudCover = 85, IsDay = false, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
+            var weatherDay = new WeatherData { TemperatureC = 23, ApparentTemperatureC = 22, HumidityPercent = 42, WindSpeedKmh = 14, WeatherCode = 2, CloudCover = 38, IsDay = true, FetchedAtUtcIso = DateTime.UtcNow.ToString("o") };
 
             var nightCtx = new RenderContext
             {
                 Width = 1366, Height = 768, WorkingAreaBottom = 728,
-                Now = new DateTime(2026, 12, 20, 21, 15, 0),
+                Now = new DateTime(2026, 12, 20, 22, 49, 0),
                 Settings = settings, Weather = weatherNight,
                 TodayPrayers = day, TomorrowPrayers = day,
-                Preview = PreviewScene.FullMoon
+                Preview = PreviewScene.Real
             };
             string nightPath = Path.Combine(outDir, "universal_night_1366x768.png");
             using (var bmp = NativeWallpaperRenderer.Render(nightCtx)) bmp.Save(nightPath, ImageFormat.Png);

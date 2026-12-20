@@ -505,53 +505,133 @@ namespace SkyPrayerUniversal
 
         private static void DrawClouds(Graphics g, int w, int h, double cloudCover, bool isDay, double sunAlt, bool hasMoon, float moonX, float moonY, float sunX, float sunY)
         {
-            var rng = new Random(4042);
-            int banks = (int)Math.Round(3 + (cloudCover / 100.0) * 11);
-            float lightX = isDay ? sunX : moonX;
-            float lightY = isDay ? sunY : moonY;
+            // Fast 4-octave 2D value-noise fBM horizontal cloud layer on a 320x180 offscreen bitmap
+            const int cw = 320;
+            const int ch = 180;
+            var cloudBmp = new Bitmap(cw, ch, PixelFormat.Format32bppArgb);
+            var rect = new Rectangle(0, 0, cw, ch);
+            var data = cloudBmp.LockBits(rect, ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            byte[] buf = new byte[Math.Abs(data.Stride) * ch];
 
-            Color baseColor = isDay
-                ? (sunAlt < 10 ? Color.FromArgb(245, 206, 182) : Color.FromArgb(238, 244, 252))
-                : Color.FromArgb(32, 44, 68);
-            Color rimColor = isDay
-                ? (sunAlt < 10 ? Color.FromArgb(255, 224, 174) : Color.FromArgb(255, 255, 255))
-                : (hasMoon ? Color.FromArgb(128, 152, 192) : Color.FromArgb(52, 68, 96));
+            float lightNx = Math.Max(0f, Math.Min(1f, (isDay ? sunX : moonX) / Math.Max(1f, w)));
+            float lightNy = Math.Max(0f, Math.Min(1f, (isDay ? sunY : moonY) / Math.Max(1f, h)));
 
-            for (int i = 0; i < banks; i++)
+            bool golden = isDay && sunAlt < 10;
+            Color darkBase = isDay
+                ? (golden ? Color.FromArgb(148, 126, 134) : Color.FromArgb(156, 174, 198))
+                : Color.FromArgb(18, 26, 44);
+            Color litTop = isDay
+                ? (golden ? Color.FromArgb(252, 214, 178) : Color.FromArgb(248, 251, 255))
+                : (hasMoon ? Color.FromArgb(120, 146, 188) : Color.FromArgb(46, 62, 92));
+
+            // Map cloudCover (15..100%) to density threshold & max opacity
+            double cov = Math.Max(0.15, Math.Min(1.0, cloudCover / 100.0));
+            double threshold = 0.62 - cov * 0.34; // lower threshold => fuller organic cover
+            double maxAlpha = (isDay ? 0.50 : 0.44) + cov * (isDay ? 0.36 : 0.34);
+
+            for (int y = 0; y < ch; y++)
             {
-                float cx = (float)(rng.NextDouble() * w * 0.92 + w * 0.04);
-                float cy = (float)(rng.NextDouble() * h * 0.56 + h * 0.08);
-                float cw = (float)(w * (0.14 + rng.NextDouble() * 0.20));
-                float ch = cw * (float)(0.24 + rng.NextDouble() * 0.14);
+                double ny = (double)y / (ch - 1);
+                // Smooth continuous vertical sky envelope (zero horizontal seam/cutoff)
+                double nyClamped = Math.Min(1.0, ny / 0.86);
+                double vertBand = ny >= 0.86 ? 0.0 : Math.Pow(Math.Sin(nyClamped * Math.PI), 1.25);
+                if (vertBand <= 0.01) continue;
 
-                float distToLight = (float)Math.Sqrt((cx - lightX) * (cx - lightX) + (cy - lightY) * (cy - lightY));
-                float lightBoost = Math.Max(0f, 1f - distToLight / (w * 0.45f));
-                Color puff = Lerp(baseColor, rimColor, 0.25 + lightBoost * 0.55);
-
-                int alpha = (int)Math.Max(18, Math.Min(isDay ? 148 : 112, (cloudCover / 100.0) * (isDay ? 132 : 98) * (0.65 + rng.NextDouble() * 0.45)));
-                int puffs = 4 + rng.Next(4);
-                for (int p = 0; p < puffs; p++)
+                int row = y * data.Stride;
+                for (int x = 0; x < cw; x++)
                 {
-                    float px = cx + (float)((rng.NextDouble() - 0.5) * cw * 0.72);
-                    float py = cy + (float)((rng.NextDouble() - 0.5) * ch * 0.55);
-                    float pw = cw * (float)(0.36 + rng.NextDouble() * 0.40);
-                    float ph = ch * (float)(0.58 + rng.NextDouble() * 0.55);
-                    DrawSoftEllipse(g, px, py, pw, ph, Color.FromArgb(alpha, puff));
+                    double nx = (double)x / (cw - 1);
+
+                    // Horizontally stretched coordinates with gentle organic domain warping
+                    double u = nx * 4.2;
+                    double v = ny * 7.6;
+                    double warpX = Fbm2D(u * 0.6 + 11.3, v * 0.6 + 4.7, 2) * 0.85;
+                    double warpY = Fbm2D(u * 0.6 + 23.1, v * 0.6 + 9.2, 2) * 0.45;
+
+                    double n = Fbm2D(u + warpX, v + warpY, 4);
+                    // Sample slightly higher/toward light for organic underside vs top-rim shading
+                    double nLit = Fbm2D(u + warpX + (lightNx - nx) * 0.18, v + warpY - 0.14, 3);
+
+                    double density = (n - threshold) / (1.0 - threshold);
+                    if (density <= 0.0) continue;
+                    density = Math.Min(1.0, density * 1.35);
+                    density = density * density * (3.0 - 2.0 * density); // smoothstep
+
+                    // Edge scattering + underside thickness shading
+                    double edgeRim = Math.Max(0.0, Math.Min(1.0, 0.55 + (n - nLit) * 2.1));
+                    double dx = nx - lightNx;
+                    double dy = ny - lightNy;
+                    double lightProximity = Math.Max(0.0, 1.0 - Math.Sqrt(dx * dx + dy * dy) * 1.35);
+                    double litMix = Math.Max(0.0, Math.Min(1.0, edgeRim * 0.72 + lightProximity * (hasMoon || isDay ? 0.42 : 0.08) - density * 0.25));
+
+                    Color c = Lerp(darkBase, litTop, litMix);
+                    int alpha = (int)Math.Max(0, Math.Min(235, density * vertBand * maxAlpha * 255.0));
+                    if (alpha == 0) continue;
+
+                    int idx = row + x * 4;
+                    buf[idx] = c.B;
+                    buf[idx + 1] = c.G;
+                    buf[idx + 2] = c.R;
+                    buf[idx + 3] = (byte)alpha;
                 }
+            }
+
+            Marshal.Copy(buf, 0, data.Scan0, buf.Length);
+            cloudBmp.UnlockBits(data);
+            try
+            {
+                var prevInterp = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.DrawImage(cloudBmp, new Rectangle(0, 0, w, h));
+                g.InterpolationMode = prevInterp;
+            }
+            finally
+            {
+                cloudBmp.Dispose();
             }
         }
 
-        private static void DrawSoftEllipse(Graphics g, float cx, float cy, float w, float h, Color centerColor)
+        private static double Fbm2D(double x, double y, int octaves)
         {
-            using (var path = new GraphicsPath())
+            double value = 0.0;
+            double amp = 0.5;
+            double freq = 1.0;
+            double norm = 0.0;
+            for (int i = 0; i < octaves; i++)
             {
-                path.AddEllipse(cx - w * 0.5f, cy - h * 0.5f, w, h);
-                using (var pgb = new PathGradientBrush(path))
-                {
-                    pgb.CenterColor = centerColor;
-                    pgb.SurroundColors = new[] { Color.FromArgb(0, centerColor) };
-                    g.FillPath(pgb, path);
-                }
+                value += amp * ValueNoise2D(x * freq, y * freq);
+                norm += amp;
+                freq *= 2.04;
+                amp *= 0.5;
+            }
+            return norm > 0 ? value / norm : 0.0;
+        }
+
+        private static double ValueNoise2D(double x, double y)
+        {
+            int ix = (int)Math.Floor(x);
+            int iy = (int)Math.Floor(y);
+            double fx = x - ix;
+            double fy = y - iy;
+            double ux = fx * fx * (3.0 - 2.0 * fx);
+            double uy = fy * fy * (3.0 - 2.0 * fy);
+
+            double a = Hash2D(ix, iy);
+            double b = Hash2D(ix + 1, iy);
+            double c = Hash2D(ix, iy + 1);
+            double d = Hash2D(ix + 1, iy + 1);
+
+            return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+        }
+
+        private static double Hash2D(int x, int y)
+        {
+            unchecked
+            {
+                uint h = (uint)(x * 374761393 + y * 668265263);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                h = h ^ (h >> 16);
+                return (h & 0x00FFFFFFu) / 16777215.0;
             }
         }
 
@@ -639,34 +719,55 @@ namespace SkyPrayerUniversal
             double moonPhase, double moonFrac, bool isDay, bool isOffline, PreviewScene preview)
         {
             bool en = settings.Language == "en";
-            // Responsive scale factor tuned for 1366x768 (~0.71), 1920x1080 (1.0), and 3840x2400 (~2.0)
+            // Responsive scale factor tuned for 1366x768 (~0.70), 1920x1080 (1.0), and 3840x2400 (~2.0)
             float s = Math.Max(0.68f, Math.Min(2.15f, Math.Min(w / 1920f, workBottom / 1040f)));
 
-            float marginR = 26f * s;
-            float marginTop = 20f * s;
-            float marginBottom = 18f * s;
-            float gap = 14f * s;
+            float marginR = Math.Max(20f, 26f * s);
+            float marginTop = Math.Max(16f, 20f * s);
+            float marginBottom = Math.Max(16f, 18f * s);
+            float gap = Math.Max(10f, 13f * s);
             float panelW = Math.Max(316f, Math.Min(w * 0.31f, 455f * s));
             float panelX = w - marginR - panelW;
             float availH = workBottom - marginTop - marginBottom;
 
-            // Allocate clean heights proportionally so cards always fit above the taskbar
-            float c1H = Math.Min(196f * s, availH * 0.255f);
-            float c2H = Math.Min(280f * s, availH * 0.335f);
-            float c3H = Math.Max(260f, availH - c1H - c2H - gap * 2f);
+            // Allocate clean heights proportionally so all 3 cards fit cleanly inside WorkingArea
+            float c1H = Math.Min(196f * s, availH * 0.250f);
+            float c2H = Math.Min(280f * s, availH * 0.330f);
+            float c3H = Math.Max(240f, availH - c1H - c2H - gap * 2f);
             float c1Y = marginTop;
             float c2Y = c1Y + c1H + gap;
             float c3Y = c2Y + c2H + gap;
 
-            // Adaptive VisionOS glass palette (strong contrast day & night)
-            Color cardFillTop = isDay ? Color.FromArgb(148, 12, 26, 48) : Color.FromArgb(164, 10, 18, 36);
-            Color cardFillBot = isDay ? Color.FromArgb(172, 8, 18, 36) : Color.FromArgb(186, 8, 14, 28);
-            Color cardBorder = Color.FromArgb(68, 255, 255, 255);
-            Color textPrimary = Color.FromArgb(250, 248, 250, 255);
-            Color textMuted = Color.FromArgb(205, 198, 214, 236);
-            Color accentGold = Color.FromArgb(255, 251, 198, 92);
-            Color accentEmerald = Color.FromArgb(255, 52, 211, 153);
-            Color accentCyan = Color.FromArgb(255, 118, 198, 255);
+            // High-contrast Apple Weather-grade glass palette (gamma-safe fills, distinct Night/Dusk vs Daytime)
+            Color cardFillTop = isDay ? Color.FromArgb(232, 245, 250, 255) : Color.FromArgb(228, 11, 18, 36);
+            Color cardFillBot = isDay ? Color.FromArgb(240, 232, 242, 252) : Color.FromArgb(236, 8, 14, 28);
+            Color cardBorder = isDay ? Color.FromArgb(210, 255, 255, 255) : Color.FromArgb(95, 148, 184, 238);
+            Color cardSheen = isDay ? Color.FromArgb(230, 255, 255, 255) : Color.FromArgb(135, 186, 214, 252);
+            Color dividerCol = isDay ? Color.FromArgb(180, 203, 213, 225) : Color.FromArgb(150, 38, 54, 88);
+
+            Color textPrimary = isDay ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252);
+            Color textMuted = isDay ? Color.FromArgb(255, 71, 85, 105) : Color.FromArgb(255, 203, 213, 225);
+            Color textPassed = isDay ? Color.FromArgb(255, 100, 116, 139) : Color.FromArgb(255, 148, 163, 184);
+            Color accentCity = isDay ? Color.FromArgb(255, 29, 78, 216) : Color.FromArgb(255, 252, 211, 77);
+            Color accentCond = isDay ? Color.FromArgb(255, 3, 105, 161) : Color.FromArgb(255, 125, 211, 252);
+            Color accentPillFill = isDay ? Color.FromArgb(235, 224, 234, 250) : Color.FromArgb(225, 24, 38, 68);
+            Color accentPillBorder = isDay ? Color.FromArgb(200, 147, 197, 253) : Color.FromArgb(140, 96, 132, 188);
+            Color accentPillText = isDay ? Color.FromArgb(255, 30, 58, 138) : Color.FromArgb(255, 226, 232, 240);
+            Color cellFill = isDay ? Color.FromArgb(235, 226, 235, 247) : Color.FromArgb(225, 20, 31, 56);
+            Color cellBorder = isDay ? Color.FromArgb(180, 203, 213, 225) : Color.FromArgb(120, 51, 72, 112);
+
+            Color nextRowFill = isDay ? Color.FromArgb(245, 29, 78, 216) : Color.FromArgb(235, 30, 64, 175);
+            Color nextRowBorder = isDay ? Color.FromArgb(255, 59, 130, 246) : Color.FromArgb(245, 96, 165, 250);
+            Color nextHeroLabelCol = isDay ? Color.FromArgb(255, 219, 234, 254) : Color.FromArgb(255, 191, 219, 254);
+
+            Color iqamaFill = isDay ? Color.FromArgb(245, 5, 120, 87) : Color.FromArgb(235, 6, 95, 70);
+            Color iqamaBorder = isDay ? Color.FromArgb(255, 16, 185, 129) : Color.FromArgb(245, 52, 211, 153);
+            Color iqamaLabelCol = isDay ? Color.FromArgb(255, 209, 250, 229) : Color.FromArgb(255, 167, 243, 208);
+            Color iqamaBarFill = Color.FromArgb(255, 52, 211, 153);
+
+            Color rowAltA = isDay ? Color.FromArgb(235, 226, 235, 247) : Color.FromArgb(220, 21, 33, 59);
+            Color rowAltB = isDay ? Color.FromArgb(235, 238, 245, 252) : Color.FromArgb(200, 14, 23, 44);
+            Color whiteText = Color.FromArgb(255, 255, 255, 255);
 
             var sfRtl = CreateStringFormat(!en, StringAlignment.Near, StringAlignment.Center);
             var sfRtlFar = CreateStringFormat(!en, StringAlignment.Far, StringAlignment.Center);
@@ -677,7 +778,7 @@ namespace SkyPrayerUniversal
 
             // ── CARD 1: Clock, City, Hijri & Gregorian Dates, Moon Phase ─────────
             var r1 = new RectangleF(panelX, c1Y, panelW, c1H);
-            DrawGlassCard(g, r1, 20f * s, cardFillTop, cardFillBot, cardBorder);
+            DrawGlassCard(g, r1, 20f * s, cardFillTop, cardFillBot, cardBorder, cardSheen);
 
             float pad = 18f * s;
             int h12 = now.Hour % 12; if (h12 == 0) h12 = 12;
@@ -691,7 +792,9 @@ namespace SkyPrayerUniversal
             using (var fBadge = MakeFont(11.5f * s, FontStyle.Bold))
             using (var bPri = new SolidBrush(textPrimary))
             using (var bMut = new SolidBrush(textMuted))
-            using (var bGold = new SolidBrush(accentGold))
+            using (var bCity = new SolidBrush(accentCity))
+            using (var bPillText = new SolidBrush(accentPillText))
+            using (var bWhite = new SolidBrush(whiteText))
             {
                 // Preview badge (clean corner pill, never overlapping clock)
                 float badgeSpace = 0f;
@@ -699,8 +802,8 @@ namespace SkyPrayerUniversal
                 {
                     float bw = 76f * s, bh = 24f * s;
                     var badgeR = new RectangleF(en ? r1.Right - pad - bw : r1.X + pad, r1.Y + 14f * s, bw, bh);
-                    FillRoundedRect(g, badgeR, 10f * s, Color.FromArgb(185, 217, 119, 6));
-                    g.DrawString(en ? "PREVIEW" : "معاينة", fBadge, bPri, badgeR, sfCenter);
+                    FillRoundedRect(g, badgeR, 10f * s, Color.FromArgb(210, 217, 119, 6));
+                    g.DrawString(en ? "PREVIEW" : "معاينة", fBadge, bWhite, badgeR, sfCenter);
                     badgeSpace = bw + 8f * s;
                 }
 
@@ -712,7 +815,7 @@ namespace SkyPrayerUniversal
 
                 // City
                 var cityRect = new RectangleF(r1.X + pad, r1.Y + 70f * s, r1.Width - pad * 2f, 26f * s);
-                g.DrawString(settings.CityName, fCity, bGold, cityRect, en ? sfLtrNear : sfRtl);
+                g.DrawString(settings.CityName, fCity, bCity, cityRect, en ? sfLtrNear : sfRtl);
 
                 // Hijri & Gregorian dates
                 string hijri = DataServices.FormatHijriDate(todayPrayers, settings.HijriDayOffset, settings.Language);
@@ -725,14 +828,14 @@ namespace SkyPrayerUniversal
                 float pillH = 30f * s;
                 float pillY = r1.Bottom - 14f * s - pillH;
                 var pillRect = new RectangleF(r1.X + pad, pillY, r1.Width - pad * 2f, pillH);
-                FillRoundedRect(g, pillRect, 14f * s, Color.FromArgb(58, 148, 178, 232));
-                DrawRoundedRect(g, pillRect, 14f * s, Color.FromArgb(72, 210, 226, 255), 1f);
-                g.DrawString(moonLabel, fPill, bPri, new RectangleF(pillRect.X + 8f * s, pillRect.Y, pillRect.Width - 16f * s, pillRect.Height), sfRtlCenter);
+                FillRoundedRect(g, pillRect, 14f * s, accentPillFill);
+                DrawRoundedRect(g, pillRect, 14f * s, accentPillBorder, 1f);
+                g.DrawString(moonLabel, fPill, bPillText, new RectangleF(pillRect.X + 8f * s, pillRect.Y, pillRect.Width - 16f * s, pillRect.Height), sfRtlCenter);
             }
 
             // ── CARD 2: Current Weather + 6-Hour Forecast Strip ─────────────────
             var r2 = new RectangleF(panelX, c2Y, panelW, c2H);
-            DrawGlassCard(g, r2, 20f * s, cardFillTop, cardFillBot, cardBorder);
+            DrawGlassCard(g, r2, 20f * s, cardFillTop, cardFillBot, cardBorder, cardSheen);
 
             using (var fTemp = MakeFont(48f * s, FontStyle.Bold))
             using (var fCond = MakeFont(17f * s, FontStyle.Bold))
@@ -742,13 +845,13 @@ namespace SkyPrayerUniversal
             using (var fFooter = MakeFont(11.5f * s, FontStyle.Regular))
             using (var bPri = new SolidBrush(textPrimary))
             using (var bMut = new SolidBrush(textMuted))
-            using (var bCyan = new SolidBrush(accentCyan))
+            using (var bCond = new SolidBrush(accentCond))
             {
                 float topSecH = 82f * s;
                 float iconSize = 50f * s;
                 float iconX = en ? r2.X + pad : r2.Right - pad - iconSize;
                 float iconY = r2.Y + 20f * s;
-                DrawWeatherVectorIcon(g, weather.WeatherCode, isDay, iconX + iconSize / 2f, iconY + iconSize / 2f, iconSize * 0.44f);
+                DrawWeatherVectorIcon(g, weather.WeatherCode, isDay, isDay, iconX + iconSize / 2f, iconY + iconSize / 2f, iconSize * 0.44f);
 
                 // Temperature next to icon (wide enough so 2 digits + ° never clip)
                 var tempRect = en
@@ -760,7 +863,7 @@ namespace SkyPrayerUniversal
                 float infoW = r2.Width - pad * 2f - iconSize - 126f * s;
                 float infoX = en ? r2.Right - pad - infoW : r2.X + pad;
                 string condLabel = DataServices.GetWeatherLabel(weather.WeatherCode, isDay, settings.Language);
-                g.DrawString(condLabel, fCond, bCyan, new RectangleF(infoX, r2.Y + 16f * s, infoW, 26f * s), en ? sfLtrFar : sfRtlFar);
+                g.DrawString(condLabel, fCond, bCond, new RectangleF(infoX, r2.Y + 16f * s, infoW, 26f * s), en ? sfLtrFar : sfRtlFar);
                 string feelsLabel = en
                     ? string.Format("Feels {0:0}°", weather.ApparentTemperatureC)
                     : string.Format("المحسوسة {0:0}°", weather.ApparentTemperatureC);
@@ -772,7 +875,7 @@ namespace SkyPrayerUniversal
 
                 // Divider line
                 float divY = r2.Y + topSecH + 10f * s;
-                using (var pen = new Pen(Color.FromArgb(40, 255, 255, 255), 1f))
+                using (var pen = new Pen(dividerCol, 1f))
                 {
                     g.DrawLine(pen, r2.X + pad, divY, r2.Right - pad, divY);
                 }
@@ -781,7 +884,7 @@ namespace SkyPrayerUniversal
                 var upcoming = GetNextHourlyPoints(weather.Hourly, now, 6);
                 float stripY = divY + 12f * s;
                 float footerH = 22f * s;
-                float stripH = Math.Max(78f * s, r2.Bottom - stripY - footerH - 12f * s);
+                float stripH = Math.Max(74f * s, r2.Bottom - stripY - footerH - 12f * s);
                 float cellGap = 7f * s;
                 float cellW = (r2.Width - pad * 2f - cellGap * (upcoming.Count - 1)) / Math.Max(1, upcoming.Count);
 
@@ -790,12 +893,12 @@ namespace SkyPrayerUniversal
                     int idx = en ? i : (upcoming.Count - 1 - i);
                     var pt = upcoming[i];
                     var cell = new RectangleF(r2.X + pad + idx * (cellW + cellGap), stripY, cellW, stripH);
-                    FillRoundedRect(g, cell, 12f * s, Color.FromArgb(36, 255, 255, 255));
-                    DrawRoundedRect(g, cell, 12f * s, Color.FromArgb(26, 255, 255, 255), 0.8f);
+                    FillRoundedRect(g, cell, 12f * s, cellFill);
+                    DrawRoundedRect(g, cell, 12f * s, cellBorder, 0.8f);
 
                     string hrText = FormatHourShort(pt.TimeIso, en);
                     g.DrawString(hrText, fHrTime, bMut, new RectangleF(cell.X, cell.Y + 8f * s, cell.Width, 20f * s), sfRtlCenter);
-                    DrawWeatherVectorIcon(g, pt.WeatherCode, pt.IsDay, cell.X + cell.Width * 0.5f, cell.Y + cell.Height * 0.50f, Math.Min(cell.Width, cell.Height) * 0.19f);
+                    DrawWeatherVectorIcon(g, pt.WeatherCode, pt.IsDay, isDay, cell.X + cell.Width * 0.5f, cell.Y + cell.Height * 0.50f, Math.Min(cell.Width, cell.Height) * 0.19f);
                     g.DrawString(string.Format("{0:0}°", pt.TemperatureC), fHrTemp, bPri, new RectangleF(cell.X, cell.Bottom - 28f * s, cell.Width, 22f * s), sfCenter);
                 }
 
@@ -804,95 +907,119 @@ namespace SkyPrayerUniversal
                 g.DrawString(syncText, fFooter, bMut, new RectangleF(r2.X + pad, r2.Bottom - footerH - 6f * s, r2.Width - pad * 2f, footerH), sfRtlCenter);
             }
 
-            // ── CARD 3: Prayer Times + Hero Countdown / Iqama Mode ──────────────
+            // ── CARD 3: Prayer Times + Hero Countdown / Iqama Mode (Zero Seconds) ──
             var r3 = new RectangleF(panelX, c3Y, panelW, c3H);
-            DrawGlassCard(g, r3, 20f * s, cardFillTop, cardFillBot, cardBorder);
+            DrawGlassCard(g, r3, 20f * s, cardFillTop, cardFillBot, cardBorder, cardSheen);
 
-            float heroH = Math.Min(92f * s, c3H * 0.28f);
-            var heroRect = new RectangleF(r3.X + pad, r3.Y + 14f * s, r3.Width - pad * 2f, heroH);
+            float heroH = Math.Min(88f * s, c3H * 0.27f);
+            var heroRect = new RectangleF(r3.X + pad, r3.Y + 13f * s, r3.Width - pad * 2f, heroH);
 
             bool iqamaMode = schedule.IsIqamaMode && schedule.ActiveIqamaPrayer != null;
-            Color heroBg = iqamaMode ? Color.FromArgb(145, 6, 95, 70) : Color.FromArgb(95, 30, 58, 108);
-            Color heroBorder = iqamaMode ? Color.FromArgb(190, 52, 211, 153) : Color.FromArgb(110, 148, 192, 255);
+            Color heroBg = iqamaMode ? iqamaFill : nextRowFill;
+            Color heroBorder = iqamaMode ? iqamaBorder : nextRowBorder;
             FillRoundedRect(g, heroRect, 14f * s, heroBg);
             DrawRoundedRect(g, heroRect, 14f * s, heroBorder, 1.3f);
 
             using (var fHeroLabel = MakeFont(14.5f * s, FontStyle.Bold))
-            using (var fHeroTime = MakeFont(26f * s, FontStyle.Bold))
+            using (var fHeroTime = MakeFont(23f * s, FontStyle.Bold))
             using (var fRowName = MakeFont(16f * s, FontStyle.Bold))
             using (var fRowTime = MakeFont(15.5f * s, FontStyle.Bold))
             using (var bPri = new SolidBrush(textPrimary))
-            using (var bGold = new SolidBrush(accentGold))
-            using (var bEmer = new SolidBrush(accentEmerald))
-            using (var bMut = new SolidBrush(textMuted))
+            using (var bPass = new SolidBrush(textPassed))
+            using (var bWhite = new SolidBrush(whiteText))
+            using (var bNextLbl = new SolidBrush(nextHeroLabelCol))
+            using (var bIqLbl = new SolidBrush(iqamaLabelCol))
             {
                 if (iqamaMode)
                 {
                     string pName = en ? schedule.ActiveIqamaPrayer.NameEn : schedule.ActiveIqamaPrayer.NameAr;
                     string label = schedule.IsIqamaArrivedBanner
                         ? (en ? "Iqama time for " + pName : "حان وقت إقامة " + pName)
-                        : (en ? "Iqama for " + pName + " in" : "المتبقي على إقامة " + pName);
-                    string timer = schedule.IsIqamaArrivedBanner
-                        ? "00:00"
-                        : FormatCountdown(schedule.TimeUntilIqama, true);
+                        : (en ? "Iqama for " + pName : "إقامة صلاة " + pName);
+                    string timer;
+                    if (schedule.IsIqamaArrivedBanner)
+                    {
+                        timer = en ? "Now" : "الآن";
+                    }
+                    else if (schedule.TimeUntilIqama.TotalSeconds < 60.0)
+                    {
+                        timer = en ? "Less than 1 min" : "أقل من دقيقة";
+                    }
+                    else
+                    {
+                        int iqMins = (int)Math.Ceiling(schedule.TimeUntilIqama.TotalMinutes);
+                        timer = en ? $"{iqMins} min left" : $"المتبقي على الإقامة: {iqMins} دقيقة";
+                    }
 
-                    g.DrawString(label, fHeroLabel, bEmer, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 8f * s, heroRect.Width - 24f * s, 24f * s), sfRtlCenter);
-                    g.DrawString(timer, fHeroTime, bPri, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 33f * s, heroRect.Width - 24f * s, 34f * s), sfCenter);
+                    g.DrawString(label, fHeroLabel, bIqLbl, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 8f * s, heroRect.Width - 24f * s, 23f * s), sfRtlCenter);
+                    g.DrawString(timer, fHeroTime, bWhite, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 32f * s, heroRect.Width - 24f * s, 32f * s), sfRtlCenter);
 
                     // Progress bar from Adhan to Iqama
                     float barX = heroRect.X + 18f * s;
                     float barW = heroRect.Width - 36f * s;
                     float barH = 6f * s;
                     float barY = heroRect.Bottom - barH - 9f * s;
-                    FillRoundedRect(g, new RectangleF(barX, barY, barW, barH), 3f * s, Color.FromArgb(70, 255, 255, 255));
+                    FillRoundedRect(g, new RectangleF(barX, barY, barW, barH), 3f * s, Color.FromArgb(75, 255, 255, 255));
                     float fillW = Math.Max(6f, (float)(barW * schedule.IqamaProgress));
-                    FillRoundedRect(g, new RectangleF(barX, barY, fillW, barH), 3f * s, accentEmerald);
+                    FillRoundedRect(g, new RectangleF(barX, barY, fillW, barH), 3f * s, iqamaBarFill);
                 }
                 else if (schedule.NextPrayer != null)
                 {
                     string pName = en ? schedule.NextPrayer.NameEn : schedule.NextPrayer.NameAr;
                     string label = en ? "Next Prayer: " + pName : "الصلاة القادمة: " + pName;
-                    string timer = FormatCountdown(schedule.TimeUntilNext, false);
+                    int totalMins = Math.Max(1, (int)Math.Ceiling(schedule.TimeUntilNext.TotalMinutes));
+                    int hrs = totalMins / 60;
+                    int mins = totalMins % 60;
+                    string timer = en
+                        ? (hrs > 0 ? $"{hrs}h {mins}m" : $"{mins}m")
+                        : (hrs > 0 ? $"{hrs} س  {mins} د" : $"{mins} دقيقة");
 
-                    g.DrawString(label, fHeroLabel, bGold, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 12f * s, heroRect.Width - 24f * s, 26f * s), sfRtlCenter);
-                    g.DrawString(timer, fHeroTime, bPri, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 40f * s, heroRect.Width - 24f * s, 38f * s), sfCenter);
+                    g.DrawString(label, fHeroLabel, bNextLbl, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 12f * s, heroRect.Width - 24f * s, 25f * s), sfRtlCenter);
+                    g.DrawString(timer, fHeroTime, bWhite, new RectangleF(heroRect.X + 12f * s, heroRect.Y + 39f * s, heroRect.Width - 24f * s, 36f * s), sfRtlCenter);
                 }
 
-                // 6 Prayer rows
-                float listTop = heroRect.Bottom + 12f * s;
+                // 6 Prayer rows with high-contrast alternating surfaces
+                float listTop = heroRect.Bottom + 11f * s;
                 float listAvail = r3.Bottom - listTop - 12f * s;
                 int rowCount = Math.Max(1, schedule.Items.Count);
                 float rowGap = 5f * s;
-                float rowH = Math.Max(28f, (listAvail - rowGap * (rowCount - 1)) / rowCount);
+                float rowH = Math.Max(26f, (listAvail - rowGap * (rowCount - 1)) / rowCount);
 
                 for (int i = 0; i < schedule.Items.Count; i++)
                 {
                     var item = schedule.Items[i];
                     var row = new RectangleF(r3.X + pad, listTop + i * (rowH + rowGap), r3.Width - pad * 2f, rowH);
 
+                    Brush nameBrush;
+                    Brush timeBrush;
                     if (item.IsIqamaActive)
                     {
-                        FillRoundedRect(g, row, 10f * s, Color.FromArgb(115, 16, 185, 129));
-                        DrawRoundedRect(g, row, 10f * s, Color.FromArgb(180, 52, 211, 153), 1f);
+                        FillRoundedRect(g, row, 10f * s, iqamaFill);
+                        DrawRoundedRect(g, row, 10f * s, iqamaBorder, 1.2f);
+                        nameBrush = bWhite;
+                        timeBrush = bIqLbl;
                     }
                     else if (item.IsNext)
                     {
-                        FillRoundedRect(g, row, 10f * s, Color.FromArgb(88, 251, 191, 36));
-                        DrawRoundedRect(g, row, 10f * s, Color.FromArgb(150, 251, 198, 92), 1f);
+                        FillRoundedRect(g, row, 10f * s, nextRowFill);
+                        DrawRoundedRect(g, row, 10f * s, nextRowBorder, 1.2f);
+                        nameBrush = bWhite;
+                        timeBrush = bWhite;
                     }
-                    else if (i % 2 == 0)
+                    else
                     {
-                        FillRoundedRect(g, row, 9f * s, Color.FromArgb(24, 255, 255, 255));
+                        FillRoundedRect(g, row, 9f * s, (i % 2 == 0) ? rowAltA : rowAltB);
+                        nameBrush = item.IsPassed ? bPass : bPri;
+                        timeBrush = item.IsPassed ? bPass : bPri;
                     }
 
                     string name = en ? item.NameEn : item.NameAr;
                     string timeStr = FormatTime12(item.Time, en);
-                    Brush textBrush = item.IsIqamaActive || item.IsNext ? bPri : (item.IsPassed ? bMut : bPri);
 
                     var nameRect = new RectangleF(row.X + 14f * s, row.Y, row.Width - 28f * s, row.Height);
                     var timeRect = new RectangleF(row.X + 14f * s, row.Y, row.Width - 28f * s, row.Height);
-                    g.DrawString(name, fRowName, textBrush, nameRect, en ? sfLtrNear : sfRtl);
-                    g.DrawString(timeStr, fRowTime, item.IsNext ? bGold : (item.IsIqamaActive ? bEmer : textBrush), timeRect, en ? sfLtrFar : sfRtlFar);
+                    g.DrawString(name, fRowName, nameBrush, nameRect, en ? sfLtrNear : sfRtl);
+                    g.DrawString(timeStr, fRowTime, timeBrush, timeRect, en ? sfLtrFar : sfRtlFar);
                 }
             }
 
@@ -904,14 +1031,15 @@ namespace SkyPrayerUniversal
             sfLtrFar.Dispose();
         }
 
-        private static void DrawWeatherVectorIcon(Graphics g, int code, bool isDay, float cx, float cy, float r)
+        private static void DrawWeatherVectorIcon(Graphics g, int code, bool iconIsDay, bool lightCardBg, float cx, float cy, float r)
         {
             if (code == 0 || code == 1)
             {
-                if (isDay)
+                if (iconIsDay)
                 {
-                    using (var b = new SolidBrush(Color.FromArgb(255, 255, 206, 76)))
-                    using (var p = new Pen(Color.FromArgb(230, 255, 214, 96), Math.Max(1.4f, r * 0.16f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    Color sunCol = lightCardBg ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 255, 206, 76);
+                    using (var b = new SolidBrush(sunCol))
+                    using (var p = new Pen(sunCol, Math.Max(1.4f, r * 0.16f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                     {
                         float sunR = r * 0.56f;
                         g.FillEllipse(b, cx - sunR, cy - sunR, sunR * 2, sunR * 2);
@@ -925,7 +1053,8 @@ namespace SkyPrayerUniversal
                 }
                 else
                 {
-                    // Clean crescent icon
+                    // Clean crescent icon (slate-indigo on light daytime cards, soft silver on dark night cards)
+                    Color moonCol = lightCardBg ? Color.FromArgb(255, 51, 65, 85) : Color.FromArgb(255, 224, 236, 255);
                     using (var path = new GraphicsPath())
                     {
                         path.AddEllipse(cx - r * 0.68f, cy - r * 0.68f, r * 1.36f, r * 1.36f);
@@ -935,7 +1064,7 @@ namespace SkyPrayerUniversal
                             cut.AddEllipse(cx - r * 0.30f, cy - r * 0.85f, r * 1.24f, r * 1.24f);
                             reg.Exclude(cut);
                         }
-                        using (var b = new SolidBrush(Color.FromArgb(255, 224, 236, 255)))
+                        using (var b = new SolidBrush(moonCol))
                         {
                             g.FillRegion(b, reg);
                         }
@@ -946,10 +1075,15 @@ namespace SkyPrayerUniversal
             }
 
             // Cloud base for cloudy/rain/fog/storm
-            Color cloudColor = (code >= 61 || code >= 95) ? Color.FromArgb(235, 176, 194, 218) : Color.FromArgb(245, 236, 242, 250);
+            Color cloudColor = lightCardBg
+                ? ((code >= 61 || code >= 95) ? Color.FromArgb(240, 71, 85, 105) : Color.FromArgb(240, 100, 116, 139))
+                : ((code >= 61 || code >= 95) ? Color.FromArgb(235, 176, 194, 218) : Color.FromArgb(245, 236, 242, 250));
             if (code == 2) // Partly cloudy sun/moon peek
             {
-                using (var sb = new SolidBrush(isDay ? Color.FromArgb(255, 255, 206, 76) : Color.FromArgb(220, 214, 228, 255)))
+                Color peekCol = iconIsDay
+                    ? (lightCardBg ? Color.FromArgb(255, 245, 158, 11) : Color.FromArgb(255, 255, 206, 76))
+                    : (lightCardBg ? Color.FromArgb(220, 71, 85, 105) : Color.FromArgb(220, 214, 228, 255));
+                using (var sb = new SolidBrush(peekCol))
                 {
                     g.FillEllipse(sb, cx - r * 0.05f, cy - r * 0.82f, r * 0.88f, r * 0.88f);
                 }
@@ -964,7 +1098,8 @@ namespace SkyPrayerUniversal
 
             if (IsRainCode(code))
             {
-                using (var rp = new Pen(Color.FromArgb(240, 108, 192, 255), Math.Max(1.4f, r * 0.14f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                Color rainCol = lightCardBg ? Color.FromArgb(240, 2, 132, 199) : Color.FromArgb(240, 108, 192, 255);
+                using (var rp = new Pen(rainCol, Math.Max(1.4f, r * 0.14f)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     g.DrawLine(rp, cx - r * 0.36f, cy + r * 0.62f, cx - r * 0.48f, cy + r * 0.94f);
                     g.DrawLine(rp, cx, cy + r * 0.64f, cx - r * 0.12f, cy + r * 0.96f);
@@ -1023,16 +1158,6 @@ namespace SkyPrayerUniversal
             return string.Format("{0}:{1:00} {2}", h, dt.Minute, ap);
         }
 
-        private static string FormatCountdown(TimeSpan ts, bool shortIqama)
-        {
-            if (ts < TimeSpan.Zero) ts = TimeSpan.Zero;
-            if (shortIqama && ts.TotalHours < 1.0)
-            {
-                return string.Format("{0:00}:{1:00}", (int)ts.TotalMinutes, ts.Seconds);
-            }
-            return string.Format("{0:00}:{1:00}:{2:00}", (int)ts.TotalHours, ts.Minutes, ts.Seconds);
-        }
-
         private static string BuildSyncFooter(WeatherData weather, bool isOffline, bool en)
         {
             if (isOffline) return en ? "Offline mode (cached data)" : "وضع أوفلاين (بيانات محفوظة)";
@@ -1045,11 +1170,11 @@ namespace SkyPrayerUniversal
             return en ? "Live weather & prayers" : "بيانات حية محدثة";
         }
 
-        private static void DrawGlassCard(Graphics g, RectangleF r, float radius, Color top, Color bottom, Color border)
+        private static void DrawGlassCard(Graphics g, RectangleF r, float radius, Color top, Color bottom, Color border, Color sheen)
         {
             // Subtle drop shadow
             var shadow = new RectangleF(r.X + 2f, r.Y + 6f, r.Width, r.Height);
-            FillRoundedRect(g, shadow, radius, Color.FromArgb(68, 0, 0, 0));
+            FillRoundedRect(g, shadow, radius, Color.FromArgb(62, 0, 0, 0));
 
             using (var path = CreateRoundedRectPath(r, radius))
             using (var bg = new LinearGradientBrush(r, top, bottom, LinearGradientMode.Vertical))
@@ -1057,7 +1182,7 @@ namespace SkyPrayerUniversal
                 g.FillPath(bg, path);
             }
             // Subtle top specular sheen line (VisionOS glass edge)
-            using (var pen = new Pen(Color.FromArgb(95, 255, 255, 255), 1.0f))
+            using (var pen = new Pen(sheen, 1.0f))
             {
                 g.DrawLine(pen, r.X + radius, r.Y + 1f, r.Right - radius, r.Y + 1f);
             }
