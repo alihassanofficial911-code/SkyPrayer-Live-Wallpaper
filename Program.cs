@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
 using Microsoft.Win32;
 using SkyPrayerWallpaper.Models;
 using SkyPrayerWallpaper.Native;
@@ -54,6 +56,12 @@ internal static class Program
             Logger.Log($"SkyPrayerWallpaper starting (startup={isStartupLaunch}, settings={openSettingsOnLaunch}, cwd={Environment.CurrentDirectory}, exe={Environment.ProcessPath})");
 
             ApplicationConfiguration.Initialize();
+            if (!EnsureWebView2RuntimeInstalled())
+            {
+                _singleInstanceMutex.ReleaseMutex();
+                _singleInstanceMutex.Dispose();
+                return 0;
+            }
             try
             {
                 using var controller = new AppController(isStartupLaunch, openSettingsOnLaunch);
@@ -199,8 +207,67 @@ internal static class Program
             iqOk,
             $"before={beforeAsr is null}, during={duringAsr?.PrayerKey}:{duringAsr?.Remaining.TotalMinutes:F0}m, exactNow={exactIqama?.IsIqamaNow}, after65s={afterBanner is null}, sunriseExcluded={afterSunrise is null}");
 
+        // 10. WebView2 Runtime availability check
+        string? webView2Version = null;
+        string? webView2Error = null;
+        try
+        {
+            webView2Version = CoreWebView2Environment.GetAvailableBrowserVersionString();
+        }
+        catch (Exception ex)
+        {
+            webView2Error = ex.Message;
+        }
+        Check("WebView2 Runtime",
+            !string.IsNullOrWhiteSpace(webView2Version),
+            !string.IsNullOrWhiteSpace(webView2Version) ? $"version={webView2Version}" : $"missing ({webView2Error})");
+
         Console.WriteLine($"=== Summary: {passed} passed, {failed} failed ===");
         return failed == 0 ? 0 : 1;
+    }
+
+    private static bool EnsureWebView2RuntimeInstalled()
+    {
+        const string downloadUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+        try
+        {
+            var version = CoreWebView2Environment.GetAvailableBrowserVersionString();
+            if (!string.IsNullOrWhiteSpace(version))
+            {
+                Logger.Log($"WebView2 Runtime detected: {version}");
+                return true;
+            }
+            Logger.Log("WebView2 Runtime returned empty version string.");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError("WebView2 Runtime check failed", ex);
+        }
+
+        const string msg =
+            "برنامج Microsoft Edge WebView2 Runtime غير مثبت على هذا الجهاز (مطلوب على بعض أجهزة Windows 10).\n" +
+            "هل تريد فتح صفحة التحميل الرسمية من Microsoft الآن؟\n\n" +
+            "Microsoft Edge WebView2 Runtime is required to run SkyPrayer Live Wallpaper.\n" +
+            "Open the official Microsoft download page now?";
+
+        var result = MessageBox.Show(
+            msg,
+            "SkyPrayer Live Wallpaper — WebView2 Required",
+            MessageBoxButtons.YesNo,
+            MessageBoxIcon.Warning);
+
+        if (result == DialogResult.Yes)
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo(downloadUrl) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Failed to open WebView2 download URL", ex);
+            }
+        }
+        return false;
     }
 
     [DllImport("kernel32.dll", SetLastError = true)]

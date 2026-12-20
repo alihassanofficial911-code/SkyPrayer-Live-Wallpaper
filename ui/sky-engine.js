@@ -712,6 +712,15 @@ let renderer = null;
 let scene = null;
 let camera = null;
 let initialized = false;
+let renderBackend = 'none'; // 'webgl' | 'canvas2d' | 'none'
+let ctx2d = null;
+let moonImg2d = null;
+let moonImg2dLoaded = false;
+let moonOffscreen2d = null;
+let stars2d = null;
+let clouds2d = null;
+let rain2d = null;
+let resizeBound = false;
 
 let width = 1920;
 let height = 1080;
@@ -781,9 +790,14 @@ function updateFrustumMetrics() {
         camera.aspect = aspect;
         camera.updateProjectionMatrix();
     }
-    if (renderer) {
+    if (renderer && renderBackend === 'webgl') {
         renderer.setPixelRatio(pixelRatio);
         renderer.setSize(width, height, false);
+    } else if (canvas && renderBackend === 'canvas2d') {
+        canvas.width = Math.max(320, Math.round(width * pixelRatio));
+        canvas.height = Math.max(200, Math.round(height * pixelRatio));
+        canvas.style.width = '100%';
+        canvas.style.height = '100%';
     }
 
     halfH = Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV_DEG * 0.5)) * CAMERA_Z;
@@ -990,12 +1004,152 @@ function buildDust() {
     return pts;
 }
 
+function ensureResizeListener() {
+    if (resizeBound) return;
+    resizeBound = true;
+    window.addEventListener('resize', () => {
+        updateFrustumMetrics();
+        renderNowAndReschedule();
+    });
+}
+
+function initCanvas2DResources() {
+    if (!stars2d) {
+        const rng = createRng(987654);
+        stars2d = [];
+        for (let i = 0; i < 65; i++) {
+            const hero = i < 11;
+            const temp = rng();
+            const color = temp < 0.35 ? '210, 226, 255' : (temp < 0.78 ? '245, 248, 255' : '255, 238, 208');
+            stars2d.push({
+                x: rng(),
+                y: rng() * 0.56,
+                r: hero ? (1.2 + rng() * 0.7) : (0.55 + rng() * 0.55),
+                baseAlpha: hero ? (0.55 + rng() * 0.35) : (0.22 + rng() * 0.38),
+                phase: rng() * Math.PI * 2,
+                speed: 0.4 + rng() * 1.1,
+                color
+            });
+        }
+    }
+
+    if (!clouds2d) {
+        const rng = createRng(424242);
+        clouds2d = [];
+        for (let i = 0; i < 18; i++) {
+            const layer = i < 6 ? 'high' : (i < 12 ? 'mid' : 'low');
+            const puffs = [];
+            const puffCount = layer === 'high' ? 4 : 6;
+            for (let p = 0; p < puffCount; p++) {
+                puffs.push({
+                    ox: (p / Math.max(1, puffCount - 1) - 0.5) * 1.5 + (rng() - 0.5) * 0.25,
+                    oy: (rng() - 0.5) * (layer === 'high' ? 0.14 : 0.34),
+                    rx: layer === 'high' ? (0.48 + rng() * 0.35) : (0.28 + rng() * 0.26),
+                    ry: layer === 'high' ? (0.10 + rng() * 0.08) : (0.18 + rng() * 0.16)
+                });
+            }
+            clouds2d.push({
+                layer,
+                x: rng() * 1.4 - 0.2,
+                y: layer === 'high' ? (0.12 + rng() * 0.28) : (layer === 'mid' ? (0.20 + rng() * 0.36) : (0.28 + rng() * 0.42)),
+                scale: layer === 'high' ? (160 + rng() * 110) : (120 + rng() * 110),
+                speed: layer === 'high' ? (0.002 + rng() * 0.002) : (layer === 'mid' ? (0.004 + rng() * 0.003) : (0.006 + rng() * 0.004)),
+                puffs
+            });
+        }
+    }
+
+    if (!rain2d) {
+        const rng = createRng(13579);
+        rain2d = [];
+        for (let i = 0; i < 110; i++) {
+            rain2d.push({
+                x: rng(),
+                y: rng(),
+                len: 0.025 + rng() * 0.035,
+                speed: 0.9 + rng() * 0.7,
+                alpha: 0.2 + rng() * 0.35
+            });
+        }
+    }
+
+    if (!moonImg2d) {
+        moonImg2d = new Image();
+        moonImg2d.onload = () => {
+            moonImg2dLoaded = true;
+            if (renderBackend === 'canvas2d') {
+                renderOnce();
+            }
+        };
+        moonImg2d.onerror = () => {
+            moonImg2dLoaded = false;
+        };
+        moonImg2d.src = './assets/moon_color_2k.jpg';
+    }
+}
+
+function switchToCanvas2DFallback(reason) {
+    if (renderBackend === 'canvas2d') return true;
+    try {
+        console.warn('[SkyEngine] Falling back to 2D Canvas renderer:', reason);
+    } catch (_) { }
+
+    if (renderer) {
+        try {
+            renderer.dispose();
+        } catch (_) { }
+        renderer = null;
+    }
+    scene = null;
+    camera = null;
+    skyMesh = null;
+    starsPoints = null;
+    sunGroup = null;
+    sunMesh = null;
+    sunCoronaMesh = null;
+    moonGroup = null;
+    moonMesh = null;
+    moonHaloMesh = null;
+    moonSunLight = null;
+    moonEarthLight = null;
+    moonAmbientLight = null;
+    cloudMesh = null;
+    rainLines = null;
+    dustPoints = null;
+
+    const currentCanvas = document.getElementById('skyCanvas');
+    if (!currentCanvas || !currentCanvas.parentNode) {
+        return false;
+    }
+
+    // Replace the <canvas> node because a canvas that attempted WebGL returns null for getContext('2d').
+    const freshCanvas = document.createElement('canvas');
+    freshCanvas.id = 'skyCanvas';
+    currentCanvas.parentNode.replaceChild(freshCanvas, currentCanvas);
+    canvas = freshCanvas;
+
+    ctx2d = canvas.getContext('2d');
+    if (!ctx2d) {
+        renderBackend = 'none';
+        return false;
+    }
+
+    renderBackend = 'canvas2d';
+    contextLost = false;
+    initialized = true;
+    initCanvas2DResources();
+    updateFrustumMetrics();
+    ensureResizeListener();
+    return true;
+}
+
 function initThree() {
-    if (initialized) return true;
+    if (initialized) return renderBackend !== 'none';
     canvas = document.getElementById('skyCanvas');
     if (!canvas) return false;
 
     try {
+        // Probe WebGL availability cleanly before constructing Three.js renderer
         renderer = new THREE.WebGLRenderer({
             canvas,
             antialias: false,
@@ -1005,235 +1159,247 @@ function initThree() {
             depth: true,
             preserveDrawingBuffer: false
         });
-    } catch (err) {
-        return false;
-    }
 
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
-
-    scene = new THREE.Scene();
-    camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 16 / 9, 0.1, 100);
-    camera.position.set(0, 0, CAMERA_Z);
-
-    // Layer 0: Rayleigh + Mie Atmospheric Sky Dome
-    const skyGeo = new THREE.PlaneGeometry(2, 2);
-    const skyMat = new THREE.ShaderMaterial({
-        vertexShader: FULLSCREEN_VERT,
-        fragmentShader: SKY_DOME_FRAG,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-        uniforms: {
-            uSkyTop: { value: new THREE.Vector3(0.02, 0.04, 0.10) },
-            uSkyMid: { value: new THREE.Vector3(0.04, 0.07, 0.16) },
-            uSkyHoriz: { value: new THREE.Vector3(0.06, 0.11, 0.23) },
-            uSunUv: { value: new THREE.Vector2(0.5, 0.7) },
-            uMoonUv: { value: new THREE.Vector2(0.5, 0.7) },
-            uResolution: { value: new THREE.Vector2(width, height) },
-            uSunAlt: { value: -20 },
-            uSunVisible: { value: 0 },
-            uMoonVisible: { value: 0 },
-            uMoonIllum: { value: 0.5 },
-            uCloudCover: { value: 0 },
-            uNightFactor: { value: 1 },
-            uVisibilityFog: { value: 0 },
-            uDustFactor: { value: 0 },
-            uLightning: { value: 0 },
-            uBright: { value: 0.05 }
+        const gl = renderer.getContext();
+        if (!gl || (gl.isContextLost && gl.isContextLost())) {
+            throw new Error('WebGL context unavailable or lost');
         }
-    });
-    skyMesh = new THREE.Mesh(skyGeo, skyMat);
-    skyMesh.renderOrder = 0;
-    skyMesh.frustumCulled = false;
-    scene.add(skyMesh);
 
-    // Layer 1: Realistic City Pinpoint Stars
-    starsPoints = buildStars();
-    scene.add(starsPoints);
+        renderer.outputColorSpace = THREE.SRGBColorSpace;
+        renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure = 1.05;
 
-    // Layer 2 & 3: 3D Sun Group (Corona Plane behind + Animated Granulation Sphere)
-    sunGroup = new THREE.Group();
-    const sunRadius = 4.13 * 0.105;
+        scene = new THREE.Scene();
+        camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 16 / 9, 0.1, 100);
+        camera.position.set(0, 0, CAMERA_Z);
 
-    const sunCoronaGeo = new THREE.PlaneGeometry(sunRadius * 11.5, sunRadius * 11.5);
-    const sunCoronaMat = new THREE.ShaderMaterial({
-        vertexShader: MOON_HALO_VERT,
-        fragmentShader: SUN_CORONA_FRAG,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-        uniforms: {
-            uTime: { value: 0 },
-            uWarmth: { value: 0.2 },
-            uCloudCover: { value: 0 },
-            uOpacity: { value: 1 }
-        }
-    });
-    sunCoronaMesh = new THREE.Mesh(sunCoronaGeo, sunCoronaMat);
-    sunCoronaMesh.position.z = -0.35;
-    sunCoronaMesh.renderOrder = 2;
-    sunGroup.add(sunCoronaMesh);
+        // Layer 0: Rayleigh + Mie Atmospheric Sky Dome
+        const skyGeo = new THREE.PlaneGeometry(2, 2);
+        const skyMat = new THREE.ShaderMaterial({
+            vertexShader: FULLSCREEN_VERT,
+            fragmentShader: SKY_DOME_FRAG,
+            depthTest: false,
+            depthWrite: false,
+            toneMapped: false,
+            uniforms: {
+                uSkyTop: { value: new THREE.Vector3(0.02, 0.04, 0.10) },
+                uSkyMid: { value: new THREE.Vector3(0.04, 0.07, 0.16) },
+                uSkyHoriz: { value: new THREE.Vector3(0.06, 0.11, 0.23) },
+                uSunUv: { value: new THREE.Vector2(0.5, 0.7) },
+                uMoonUv: { value: new THREE.Vector2(0.5, 0.7) },
+                uResolution: { value: new THREE.Vector2(width, height) },
+                uSunAlt: { value: -20 },
+                uSunVisible: { value: 0 },
+                uMoonVisible: { value: 0 },
+                uMoonIllum: { value: 0.5 },
+                uCloudCover: { value: 0 },
+                uNightFactor: { value: 1 },
+                uVisibilityFog: { value: 0 },
+                uDustFactor: { value: 0 },
+                uLightning: { value: 0 },
+                uBright: { value: 0.05 }
+            }
+        });
+        skyMesh = new THREE.Mesh(skyGeo, skyMat);
+        skyMesh.renderOrder = 0;
+        skyMesh.frustumCulled = false;
+        scene.add(skyMesh);
 
-    const sunGeo = new THREE.SphereGeometry(sunRadius, 64, 64);
-    const sunMat = new THREE.ShaderMaterial({
-        vertexShader: SUN_SURFACE_VERT,
-        fragmentShader: SUN_SURFACE_FRAG,
-        transparent: true,
-        depthTest: true,
-        depthWrite: true,
-        toneMapped: false,
-        uniforms: {
-            uTime: { value: 0 },
-            uWarmth: { value: 0.2 },
-            uCloudCover: { value: 0 },
-            uOpacity: { value: 1 }
-        }
-    });
-    sunMesh = new THREE.Mesh(sunGeo, sunMat);
-    sunMesh.renderOrder = 3;
-    sunGroup.add(sunMesh);
-    sunGroup.visible = false;
-    scene.add(sunGroup);
+        // Layer 1: Realistic City Pinpoint Stars
+        starsPoints = buildStars();
+        scene.add(starsPoints);
 
-    // Layer 2 & 3: 3D Moon Group (Fresnel Halo behind + High-Seg NASA LRO Sphere)
-    moonGroup = new THREE.Group();
-    const moonRadius = 4.13 * 0.145;
+        // Layer 2 & 3: 3D Sun Group (Corona Plane behind + Animated Granulation Sphere)
+        sunGroup = new THREE.Group();
+        const sunRadius = 4.13 * 0.105;
 
-    const moonHaloSize = moonRadius * 5.6;
-    const moonHaloGeo = new THREE.PlaneGeometry(moonHaloSize, moonHaloSize);
-    const moonHaloMat = new THREE.ShaderMaterial({
-        vertexShader: MOON_HALO_VERT,
-        fragmentShader: MOON_HALO_FRAG,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        toneMapped: false,
-        uniforms: {
-            uOpacity: { value: 1 },
-            uIllum: { value: 0.5 },
-            uCloudScatter: { value: 0 },
-            uDiscUvRadius: { value: (moonRadius * 2) / moonHaloSize }
-        }
-    });
-    moonHaloMesh = new THREE.Mesh(moonHaloGeo, moonHaloMat);
-    moonHaloMesh.position.z = -0.5;
-    moonHaloMesh.renderOrder = 2;
-    moonGroup.add(moonHaloMesh);
+        const sunCoronaGeo = new THREE.PlaneGeometry(sunRadius * 11.5, sunRadius * 11.5);
+        const sunCoronaMat = new THREE.ShaderMaterial({
+            vertexShader: MOON_HALO_VERT,
+            fragmentShader: SUN_CORONA_FRAG,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            toneMapped: false,
+            uniforms: {
+                uTime: { value: 0 },
+                uWarmth: { value: 0.2 },
+                uCloudCover: { value: 0 },
+                uOpacity: { value: 1 }
+            }
+        });
+        sunCoronaMesh = new THREE.Mesh(sunCoronaGeo, sunCoronaMat);
+        sunCoronaMesh.position.z = -0.35;
+        sunCoronaMesh.renderOrder = 2;
+        sunGroup.add(sunCoronaMesh);
 
-    const texLoader = new THREE.TextureLoader();
-    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
+        const sunGeo = new THREE.SphereGeometry(sunRadius, 64, 64);
+        const sunMat = new THREE.ShaderMaterial({
+            vertexShader: SUN_SURFACE_VERT,
+            fragmentShader: SUN_SURFACE_FRAG,
+            transparent: true,
+            depthTest: true,
+            depthWrite: true,
+            toneMapped: false,
+            uniforms: {
+                uTime: { value: 0 },
+                uWarmth: { value: 0.2 },
+                uCloudCover: { value: 0 },
+                uOpacity: { value: 1 }
+            }
+        });
+        sunMesh = new THREE.Mesh(sunGeo, sunMat);
+        sunMesh.renderOrder = 3;
+        sunGroup.add(sunMesh);
+        sunGroup.visible = false;
+        scene.add(sunGroup);
 
-    const colorTex = texLoader.load('./assets/moon_color_2k.jpg', () => {
-        if (isPaused) renderOnce();
-    });
-    colorTex.colorSpace = THREE.SRGBColorSpace;
-    colorTex.anisotropy = maxAniso;
+        // Layer 2 & 3: 3D Moon Group (Fresnel Halo behind + High-Seg NASA LRO Sphere)
+        moonGroup = new THREE.Group();
+        const moonRadius = 4.13 * 0.145;
 
-    const bumpTex = texLoader.load('./assets/moon_bump_2k.jpg', () => {
-        if (isPaused) renderOnce();
-    });
-    bumpTex.anisotropy = maxAniso;
+        const moonHaloSize = moonRadius * 5.6;
+        const moonHaloGeo = new THREE.PlaneGeometry(moonHaloSize, moonHaloSize);
+        const moonHaloMat = new THREE.ShaderMaterial({
+            vertexShader: MOON_HALO_VERT,
+            fragmentShader: MOON_HALO_FRAG,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending,
+            toneMapped: false,
+            uniforms: {
+                uOpacity: { value: 1 },
+                uIllum: { value: 0.5 },
+                uCloudScatter: { value: 0 },
+                uDiscUvRadius: { value: (moonRadius * 2) / moonHaloSize }
+            }
+        });
+        moonHaloMesh = new THREE.Mesh(moonHaloGeo, moonHaloMat);
+        moonHaloMesh.position.z = -0.5;
+        moonHaloMesh.renderOrder = 2;
+        moonGroup.add(moonHaloMesh);
 
-    const moonGeo = new THREE.SphereGeometry(moonRadius, 96, 96);
-    const moonMat = new THREE.MeshStandardMaterial({
-        map: colorTex,
-        bumpMap: bumpTex,
-        bumpScale: 0.042,
-        roughness: 0.94,
-        metalness: 0.0,
-        transparent: true,
-        opacity: 1.0
-    });
-    moonMesh = new THREE.Mesh(moonGeo, moonMat);
-    moonMesh.renderOrder = 3;
-    // Rotate so NASA LRO's Near Side (u=0.5) faces the viewer
-    moonMesh.rotation.y = -Math.PI * 0.5;
-    moonGroup.add(moonMesh);
+        const texLoader = new THREE.TextureLoader();
+        const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
 
-    // Physical lighting ONLY affects MeshStandardMaterial (the 3D Moon sphere)
-    moonSunLight = new THREE.DirectionalLight(0xfff8ee, 3.2);
-    moonSunLight.position.set(10, 1, 10);
-    moonSunLight.target = moonGroup;
-    scene.add(moonSunLight);
+        const colorTex = texLoader.load('./assets/moon_color_2k.jpg', () => {
+            if (isPaused && renderBackend === 'webgl') renderOnce();
+        });
+        colorTex.colorSpace = THREE.SRGBColorSpace;
+        colorTex.anisotropy = maxAniso;
 
-    // Subtle cool-blue Earthshine bounce (~3-4% dark-side volume)
-    moonEarthLight = new THREE.HemisphereLight(0x4f74b0, 0x162540, 0.11);
-    scene.add(moonEarthLight);
-    moonAmbientLight = new THREE.AmbientLight(0x5e84be, 0.045);
-    scene.add(moonAmbientLight);
+        const bumpTex = texLoader.load('./assets/moon_bump_2k.jpg', () => {
+            if (isPaused && renderBackend === 'webgl') renderOnce();
+        });
+        bumpTex.anisotropy = maxAniso;
 
-    moonGroup.visible = false;
-    scene.add(moonGroup);
+        const moonGeo = new THREE.SphereGeometry(moonRadius, 96, 96);
+        const moonMat = new THREE.MeshStandardMaterial({
+            map: colorTex,
+            bumpMap: bumpTex,
+            bumpScale: 0.042,
+            roughness: 0.94,
+            metalness: 0.0,
+            transparent: true,
+            opacity: 1.0
+        });
+        moonMesh = new THREE.Mesh(moonGeo, moonMat);
+        moonMesh.renderOrder = 3;
+        // Rotate so NASA LRO's Near Side (u=0.5) faces the viewer
+        moonMesh.rotation.y = -Math.PI * 0.5;
+        moonGroup.add(moonMesh);
 
-    // Layer 4: GLSL Volumetric Multi-Octave fBM Clouds + Fog/Dust Veil
-    const cloudGeo = new THREE.PlaneGeometry(2, 2);
-    const cloudMat = new THREE.ShaderMaterial({
-        vertexShader: FULLSCREEN_VERT,
-        fragmentShader: VOLUMETRIC_CLOUDS_FRAG,
-        transparent: true,
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-        uniforms: {
-            uTime: { value: 0 },
-            uWind: { value: 8 },
-            uResolution: { value: new THREE.Vector2(width, height) },
-            uLightUv: { value: new THREE.Vector2(0.5, 0.7) },
-            uLightStrength: { value: 0.7 },
-            uLightColor: { value: new THREE.Vector3(1, 0.9, 0.7) },
-            uCloudLit: { value: new THREE.Vector3(0.95, 0.96, 0.98) },
-            uCloudShadow: { value: new THREE.Vector3(0.50, 0.56, 0.66) },
-            uCoverLow: { value: 0 },
-            uCoverMid: { value: 0 },
-            uCoverHigh: { value: 0 },
-            uCoverTotal: { value: 0 },
-            uWispyMode: { value: 0 },
-            uWispyOpacity: { value: 0 },
-            uVisibilityFog: { value: 0 },
-            uDustFactor: { value: 0 },
-            uStormFactor: { value: 0 },
-            uLightning: { value: 0 },
-            uBright: { value: 0.5 }
-        }
-    });
-    cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
-    cloudMesh.renderOrder = 4;
-    cloudMesh.frustumCulled = false;
-    cloudMesh.visible = false;
-    scene.add(cloudMesh);
+        // Physical lighting ONLY affects MeshStandardMaterial (the 3D Moon sphere)
+        moonSunLight = new THREE.DirectionalLight(0xfff8ee, 3.2);
+        moonSunLight.position.set(10, 1, 10);
+        moonSunLight.target = moonGroup;
+        scene.add(moonSunLight);
 
-    // Layer 5: GPU Weather Particles
-    rainLines = buildRain();
-    scene.add(rainLines);
+        // Subtle cool-blue Earthshine bounce (~3-4% dark-side volume)
+        moonEarthLight = new THREE.HemisphereLight(0x4f74b0, 0x162540, 0.11);
+        scene.add(moonEarthLight);
+        moonAmbientLight = new THREE.AmbientLight(0x5e84be, 0.045);
+        scene.add(moonAmbientLight);
 
-    dustPoints = buildDust();
-    scene.add(dustPoints);
+        moonGroup.visible = false;
+        scene.add(moonGroup);
 
-    updateFrustumMetrics();
-    window.addEventListener('resize', () => {
+        // Layer 4: GLSL Volumetric Multi-Octave fBM Clouds + Fog/Dust Veil
+        const cloudGeo = new THREE.PlaneGeometry(2, 2);
+        const cloudMat = new THREE.ShaderMaterial({
+            vertexShader: FULLSCREEN_VERT,
+            fragmentShader: VOLUMETRIC_CLOUDS_FRAG,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+            toneMapped: false,
+            uniforms: {
+                uTime: { value: 0 },
+                uWind: { value: 8 },
+                uResolution: { value: new THREE.Vector2(width, height) },
+                uLightUv: { value: new THREE.Vector2(0.5, 0.7) },
+                uLightStrength: { value: 0.7 },
+                uLightColor: { value: new THREE.Vector3(1, 0.9, 0.7) },
+                uCloudLit: { value: new THREE.Vector3(0.95, 0.96, 0.98) },
+                uCloudShadow: { value: new THREE.Vector3(0.50, 0.56, 0.66) },
+                uCoverLow: { value: 0 },
+                uCoverMid: { value: 0 },
+                uCoverHigh: { value: 0 },
+                uCoverTotal: { value: 0 },
+                uWispyMode: { value: 0 },
+                uWispyOpacity: { value: 0 },
+                uVisibilityFog: { value: 0 },
+                uDustFactor: { value: 0 },
+                uStormFactor: { value: 0 },
+                uLightning: { value: 0 },
+                uBright: { value: 0.5 }
+            }
+        });
+        cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
+        cloudMesh.renderOrder = 4;
+        cloudMesh.frustumCulled = false;
+        cloudMesh.visible = false;
+        scene.add(cloudMesh);
+
+        // Layer 5: GPU Weather Particles
+        rainLines = buildRain();
+        scene.add(rainLines);
+
+        dustPoints = buildDust();
+        scene.add(dustPoints);
+
+        renderBackend = 'webgl';
         updateFrustumMetrics();
-        renderNowAndReschedule();
-    });
+        ensureResizeListener();
 
-    canvas.addEventListener('webglcontextlost', (e) => {
-        e.preventDefault();
-        contextLost = true;
-        stopLoop();
-    });
+        // Pre-compile shaders inside try/catch to detect broken Win10 GPU drivers immediately
+        renderer.compile(scene, camera);
+        const glErr = gl.getError();
+        if (glErr === gl.CONTEXT_LOST_WEBGL) {
+            throw new Error('CONTEXT_LOST_WEBGL during compile');
+        }
 
-    canvas.addEventListener('webglcontextrestored', () => {
-        contextLost = false;
-        forceTelemetry = true;
-        if (!isPaused) startLoop();
-    });
+        canvas.addEventListener('webglcontextlost', (e) => {
+            e.preventDefault();
+            contextLost = true;
+            stopLoop();
+            switchToCanvas2DFallback('webglcontextlost');
+            if (!isPaused) startLoop();
+        });
 
-    initialized = true;
-    return true;
+        canvas.addEventListener('webglcontextrestored', () => {
+            contextLost = false;
+            forceTelemetry = true;
+            if (!isPaused) startLoop();
+        });
+
+        initialized = true;
+        return true;
+    } catch (err) {
+        return switchToCanvas2DFallback(err);
+    }
 }
 
 function getEffectiveSceneValues() {
@@ -1282,8 +1448,367 @@ function getEffectiveSceneValues() {
     };
 }
 
+function emitSceneTelemetry(s, palette, sunScreen, moonScreen, moonActive, sunWarmth, nowMs) {
+    if (!onSceneUpdateCb || (!forceTelemetry && nowMs - lastTelemetryTs < TELEMETRY_INTERVAL_MS)) {
+        return;
+    }
+    lastTelemetryTs = nowMs;
+    forceTelemetry = false;
+
+    let themeClass = 'theme-night';
+    if (s.sunAltDeg >= 8 && !palette.isStorm) themeClass = 'theme-day';
+    else if (s.sunAltDeg >= -5) themeClass = 'theme-dusk';
+
+    let cRgb = [125, 170, 235];
+    let glowX = 50;
+    let glowY = 22;
+    let intensity = 0.22;
+
+    if (s.sunAltDeg > -4) {
+        cRgb = lerpRgb([255, 244, 220], [255, 178, 96], sunWarmth);
+        glowX = sunScreen.xPct;
+        glowY = sunScreen.yPct;
+        intensity = clamp(smoothstep(-4, 14, s.sunAltDeg) * 0.92 * (1 - (s.cloudCover / 100) * 0.45), 0.28, 0.95);
+    } else if (moonActive) {
+        cRgb = [206, 224, 255];
+        glowX = moonScreen.xPct;
+        glowY = moonScreen.yPct;
+        intensity = clamp(s.moonFraction * 0.72 * (1 - (s.cloudCover / 100) * 0.40), 0.16, 0.72);
+    }
+
+    // Direction from celestial body toward right-side HUD (approx 86%, 48%)
+    const dx = 86 - glowX;
+    const dy = 48 - glowY;
+    const dist = Math.hypot(dx, dy) || 1;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const shadowAngleDeg = Math.round((Math.atan2(nx, -ny) * 180) / Math.PI);
+    const shadowX = Number((nx * 14).toFixed(1));
+    const shadowY = Number((ny * 12 + 8).toFixed(1));
+
+    onSceneUpdateCb(themeClass, {
+        sunAltDeg: s.sunAltDeg,
+        moonAltDeg: s.moonAltDeg,
+        moonFraction: s.moonFraction,
+        moonPhase: s.moonPhase,
+        moonVisibleOverride: s.moonVisibleOverride,
+        renderBackend,
+        celestialLight: {
+            r: Math.round(cRgb[0]),
+            g: Math.round(cRgb[1]),
+            b: Math.round(cRgb[2]),
+            glowX: Number(glowX.toFixed(1)),
+            glowY: Number(glowY.toFixed(1)),
+            intensity: Number(intensity.toFixed(2)),
+            shadowAngleDeg,
+            shadowX,
+            shadowY,
+            hudTint: themeClass === 'theme-day'
+                ? `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, 0.10)`
+                : `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, ${(intensity * 0.08).toFixed(3)})`
+        }
+    });
+}
+
+function drawMoon2D(ctx, cx, cy, radius, moonFraction, moonPhase, moonOpacity, cloudCover, parallaxAngle) {
+    const haloRadius = radius * (3.1 + moonFraction * 1.4);
+    const haloAlpha = clamp((0.18 + moonFraction * 0.28) * moonOpacity * (1 + (cloudCover / 100) * 0.25), 0.08, 0.45);
+    const halo = ctx.createRadialGradient(cx, cy, radius * 0.85, cx, cy, haloRadius);
+    halo.addColorStop(0, `rgba(210, 226, 255, ${haloAlpha.toFixed(3)})`);
+    halo.addColorStop(0.45, `rgba(148, 182, 238, ${(haloAlpha * 0.36).toFixed(3)})`);
+    halo.addColorStop(1, 'rgba(90, 128, 198, 0)');
+    ctx.save();
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(cx, cy, haloRadius, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    const size = Math.ceil(radius * 2 + 8);
+    if (!moonOffscreen2d) {
+        moonOffscreen2d = document.createElement('canvas');
+    }
+    if (moonOffscreen2d.width !== size || moonOffscreen2d.height !== size) {
+        moonOffscreen2d.width = size;
+        moonOffscreen2d.height = size;
+    }
+    const mc = moonOffscreen2d.getContext('2d');
+    if (!mc) return;
+    mc.clearRect(0, 0, size, size);
+
+    const mx = size / 2;
+    const my = size / 2;
+
+    mc.save();
+    mc.beginPath();
+    mc.arc(mx, my, radius, 0, Math.PI * 2);
+    mc.clip();
+
+    if (moonImg2dLoaded && moonImg2d && moonImg2d.naturalWidth > 0) {
+        // Center the near side (middle half horizontally) of equirectangular moon_color_2k.jpg
+        const sw = moonImg2d.naturalWidth * 0.5;
+        const sx = moonImg2d.naturalWidth * 0.25;
+        const sh = moonImg2d.naturalHeight;
+        mc.drawImage(moonImg2d, sx, 0, sw, sh, mx - radius, my - radius, radius * 2, radius * 2);
+    } else {
+        const discGrad = mc.createRadialGradient(mx - radius * 0.25, my - radius * 0.25, radius * 0.1, mx, my, radius);
+        discGrad.addColorStop(0, '#f4f6fa');
+        discGrad.addColorStop(0.65, '#c8d0dc');
+        discGrad.addColorStop(1, '#98a3b4');
+        mc.fillStyle = discGrad;
+        mc.fillRect(mx - radius, my - radius, radius * 2, radius * 2);
+    }
+
+    // Apply physical phase shadow with subtle Earthshine
+    const phase = ((moonPhase % 1) + 1) % 1;
+    const isWaxing = phase <= 0.5;
+    const f = clamp(moonFraction, 0, 1);
+
+    if (f < 0.985) {
+        // Draw dark mask over the unlit hemisphere, preserving subtle blue-slate Earthshine
+        const k = clamp(1 - 2 * f, -1, 1); // +1 near new moon, 0 at quarter, -1 near full
+        mc.save();
+        mc.translate(mx, my);
+        if (parallaxAngle) mc.rotate(parallaxAngle * 0.25);
+
+        mc.beginPath();
+        if (isWaxing) {
+            // Left half is dark (shadow semicircle on left); ellipse bulges right when k > 0 (crescent)
+            mc.arc(0, 0, radius + 1, Math.PI * 0.5, Math.PI * 1.5, false);
+            mc.ellipse(0, 0, Math.abs(k) * radius, radius + 1, 0, Math.PI * 1.5, Math.PI * 0.5, k < 0);
+        } else {
+            // Right half is dark (shadow semicircle on right); ellipse bulges left when k > 0 (crescent)
+            mc.arc(0, 0, radius + 1, -Math.PI * 0.5, Math.PI * 0.5, false);
+            mc.ellipse(0, 0, Math.abs(k) * radius, radius + 1, 0, Math.PI * 0.5, -Math.PI * 0.5, k < 0);
+        }
+        mc.closePath();
+        mc.fillStyle = 'rgba(10, 18, 34, 0.88)';
+        mc.fill();
+
+        // Soft feathered terminator glow
+        mc.strokeStyle = 'rgba(10, 18, 34, 0.35)';
+        mc.lineWidth = Math.max(2, radius * 0.10);
+        mc.stroke();
+        mc.restore();
+    }
+
+    mc.restore();
+
+    ctx.save();
+    ctx.globalAlpha = clamp(moonOpacity * (1 - clamp((cloudCover - 30) / 110, 0, 0.55)), 0, 1);
+    ctx.drawImage(moonOffscreen2d, cx - mx, cy - my);
+    ctx.restore();
+}
+
+function renderCanvas2D(dtSec, nowMs) {
+    if (!ctx2d || !canvas) return;
+    if (!stars2d || !clouds2d || !rain2d) initCanvas2DResources();
+
+    const w = canvas.width;
+    const h = canvas.height;
+    if (w <= 0 || h <= 0) return;
+
+    animTime += dtSec;
+    const s = getEffectiveSceneValues();
+    const palette = computeSkyPalette(s.sunAltDeg, s.cloudCover, s.weatherCode, s.visibility, s.windSpeed);
+    const nightFactor = smoothstep(-2.5, -11.5, s.sunAltDeg);
+    const sunScreen = projectCelestialToScreenPct(s.sunAzDeg, s.sunAltDeg);
+    const moonScreen = projectCelestialToScreenPct(s.moonAzDeg, s.moonAltDeg);
+    const sunActive = s.sunAltDeg > -4.0;
+    const sunOpacity = sunActive ? smoothstep(-4.0, 0.8, s.sunAltDeg) : 0.0;
+    const sunWarmth = 1.0 - smoothstep(1.0, 22.0, s.sunAltDeg);
+    const moonQualifies = s.moonVisibleOverride !== undefined
+        ? (s.moonVisibleOverride && s.moonFraction >= 0.03)
+        : (s.moonAltDeg > 0 && s.moonFraction >= 0.03);
+    const moonDayFade = s.moonVisibleOverride === true ? 1.0 : (1.0 - smoothstep(1.0, 8.0, s.sunAltDeg));
+    const moonOpacity = moonQualifies ? moonDayFade * smoothstep(0.0, 2.5, Math.max(0.1, s.moonAltDeg)) : 0.0;
+    const moonActive = moonOpacity > 0.01;
+
+    const toRgb = (arr, a = 1) => `rgba(${Math.round(arr[0])}, ${Math.round(arr[1])}, ${Math.round(arr[2])}, ${a})`;
+
+    // 1. Sky vertical gradient
+    const skyGrad = ctx2d.createLinearGradient(0, 0, 0, h);
+    skyGrad.addColorStop(0, toRgb(palette.top));
+    skyGrad.addColorStop(0.56, toRgb(palette.mid));
+    skyGrad.addColorStop(1, toRgb(palette.hor));
+    ctx2d.fillStyle = skyGrad;
+    ctx2d.fillRect(0, 0, w, h);
+
+    // Subtle atmospheric moonlight scatter glow behind moon
+    const sunX = (sunScreen.xPct / 100) * w;
+    const sunY = (sunScreen.yPct / 100) * h;
+    const moonX = (moonScreen.xPct / 100) * w;
+    const moonY = (moonScreen.yPct / 100) * h;
+
+    if (moonActive && nightFactor > 0.05) {
+        const scR = Math.max(w, h) * 0.45;
+        const sc = ctx2d.createRadialGradient(moonX, moonY, 0, moonX, moonY, scR);
+        sc.addColorStop(0, `rgba(116, 152, 214, ${(0.22 * s.moonFraction * nightFactor).toFixed(3)})`);
+        sc.addColorStop(0.5, `rgba(60, 92, 150, ${(0.08 * s.moonFraction * nightFactor).toFixed(3)})`);
+        sc.addColorStop(1, 'rgba(20, 36, 72, 0)');
+        ctx2d.fillStyle = sc;
+        ctx2d.fillRect(0, 0, w, h);
+    }
+
+    // 2. Subtle multi-magnitude city stars (masked behind clouds & dimmed near moon glare)
+    const starGlobal = nightFactor * Math.max(0, 1 - s.cloudCover / 65);
+    if (starGlobal > 0.02 && stars2d) {
+        const glareR = Math.min(w, h) * (0.20 + s.moonFraction * 0.14);
+        for (const st of stars2d) {
+            const sx = st.x * w;
+            const sy = st.y * h;
+            const horizFade = smoothstep(0.56, 0.24, st.y);
+            let moonDim = 1;
+            if (moonActive) {
+                const dist = Math.hypot(sx - moonX, sy - moonY);
+                moonDim = lerp(1, 0.12, s.moonFraction * (1 - smoothstep(0, glareR, dist)));
+            }
+            const twinkle = 0.72 + 0.28 * Math.sin(animTime * st.speed + st.phase);
+            const alpha = st.baseAlpha * starGlobal * horizFade * moonDim * twinkle;
+            if (alpha <= 0.02) continue;
+            ctx2d.fillStyle = `rgba(${st.color}, ${alpha.toFixed(3)})`;
+            ctx2d.beginPath();
+            ctx2d.arc(sx, sy, st.r * Math.max(0.7, pixelRatio), 0, Math.PI * 2);
+            ctx2d.fill();
+        }
+    }
+
+    // 3. 2D Sun during daytime
+    if (sunActive) {
+        const sunR = Math.min(w, h) * 0.052;
+        const cloudDim = 1 - clamp((s.cloudCover - 20) / 100, 0, 0.72);
+        const coronaR = sunR * 5.2;
+        const coreCol = lerpRgb([255, 250, 232], [255, 198, 120], sunWarmth);
+        const glowCol = lerpRgb([255, 234, 186], [255, 146, 68], sunWarmth);
+
+        const corona = ctx2d.createRadialGradient(sunX, sunY, sunR * 0.3, sunX, sunY, coronaR);
+        corona.addColorStop(0, toRgb(coreCol, 0.78 * sunOpacity * cloudDim));
+        corona.addColorStop(0.28, toRgb(glowCol, 0.34 * sunOpacity * cloudDim));
+        corona.addColorStop(1, toRgb(glowCol, 0));
+        ctx2d.fillStyle = corona;
+        ctx2d.beginPath();
+        ctx2d.arc(sunX, sunY, coronaR, 0, Math.PI * 2);
+        ctx2d.fill();
+
+        const disc = ctx2d.createRadialGradient(sunX, sunY, 0, sunX, sunY, sunR);
+        disc.addColorStop(0, `rgba(255, 255, 248, ${(0.96 * sunOpacity * cloudDim).toFixed(3)})`);
+        disc.addColorStop(0.78, toRgb(coreCol, 0.88 * sunOpacity * cloudDim));
+        disc.addColorStop(1, toRgb(glowCol, 0));
+        ctx2d.fillStyle = disc;
+        ctx2d.beginPath();
+        ctx2d.arc(sunX, sunY, sunR * 1.15, 0, Math.PI * 2);
+        ctx2d.fill();
+    }
+
+    // 4. 2D Moon from moon_color_2k.jpg with accurate phase shadow
+    if (moonActive) {
+        const moonR = Math.min(w, h) * 0.072;
+        drawMoon2D(ctx2d, moonX, moonY, moonR, s.moonFraction, s.moonPhase, moonOpacity, s.cloudCover, s.parallacticAngle || 0);
+    }
+
+    // 5. Layered drifting clouds (zero when cloudCover < 5%)
+    const hasClouds = s.cloudCover >= 5;
+    if (hasClouds && clouds2d) {
+        const isWispy = s.cloudCover < 15;
+        const density = isWispy ? lerp(0.08, 0.16, (s.cloudCover - 5) / 10) : clamp(s.cloudCover / 100, 0.18, 0.92);
+        const litCol = palette.bright > 0.35
+            ? lerpRgb([244, 246, 250], [255, 214, 174], sunWarmth * 0.55)
+            : (moonActive ? [132, 152, 184] : [64, 78, 102]);
+        const shadowCol = palette.bright > 0.35 ? [146, 160, 182] : [26, 36, 56];
+
+        const windScale = 0.6 + clamp(s.windSpeed / 20, 0, 2.2);
+        const activeCount = isWispy ? 5 : Math.min(clouds2d.length, Math.round(5 + density * 13));
+        for (let i = 0; i < activeCount; i++) {
+            const c = clouds2d[i];
+            const driftX = ((c.x + animTime * c.speed * windScale) % 1.6 + 1.6) % 1.6 - 0.3;
+            const cx = driftX * w;
+            const cy = c.y * h;
+            const sc = c.scale * (w / 1280);
+            const alpha = density * (c.layer === 'high' ? 0.34 : (c.layer === 'mid' ? 0.42 : 0.48));
+            for (const p of c.puffs) {
+                const px = cx + p.ox * sc;
+                const py = cy + p.oy * sc;
+                const prx = p.rx * sc;
+                const pry = p.ry * sc;
+                ctx2d.save();
+                ctx2d.translate(px, py);
+                ctx2d.scale(prx, pry);
+                const cg = ctx2d.createRadialGradient(0, -0.22, 0.05, 0, 0, 1);
+                cg.addColorStop(0, toRgb(litCol, alpha));
+                cg.addColorStop(0.65, toRgb(shadowCol, alpha * 0.65));
+                cg.addColorStop(1, toRgb(shadowCol, 0));
+                ctx2d.fillStyle = cg;
+                ctx2d.beginPath();
+                ctx2d.arc(0, 0, 1, 0, Math.PI * 2);
+                ctx2d.fill();
+                ctx2d.restore();
+            }
+        }
+    }
+
+    // 6. Weather haze / fog / dust / rain / lightning
+    if (palette.isFog || palette.isDust) {
+        const veilAlpha = palette.isFog ? clamp(1 - s.visibility / 4000, 0.14, 0.52) : 0.22;
+        const veilCol = palette.isDust ? (palette.bright > 0.35 ? [204, 166, 118] : [76, 58, 42]) : [196, 208, 222];
+        const vg = ctx2d.createLinearGradient(0, h * 0.25, 0, h);
+        vg.addColorStop(0, toRgb(veilCol, 0));
+        vg.addColorStop(1, toRgb(veilCol, veilAlpha));
+        ctx2d.fillStyle = vg;
+        ctx2d.fillRect(0, 0, w, h);
+    }
+
+    if ((palette.isRain || palette.isStorm) && rain2d) {
+        const slant = 0.06 + clamp(s.windSpeed / 120, 0, 0.18);
+        ctx2d.save();
+        ctx2d.lineWidth = Math.max(1, pixelRatio * 1.1);
+        for (const d of rain2d) {
+            const ry = ((d.y + animTime * d.speed) % 1.1) - 0.05;
+            const rx = ((d.x - animTime * d.speed * slant) % 1 + 1) % 1;
+            const x1 = rx * w;
+            const y1 = ry * h;
+            const x2 = x1 - d.len * h * slant;
+            const y2 = y1 + d.len * h;
+            ctx2d.strokeStyle = `rgba(195, 220, 248, ${(d.alpha * (palette.bright > 0.4 ? 0.65 : 0.85)).toFixed(3)})`;
+            ctx2d.beginPath();
+            ctx2d.moveTo(x1, y1);
+            ctx2d.lineTo(x2, y2);
+            ctx2d.stroke();
+        }
+        ctx2d.restore();
+    }
+
+    if (palette.isStorm) {
+        if (animTime >= nextLightningAt) {
+            lightningStrength = 0.55;
+            nextLightningAt = animTime + 5.5 + Math.random() * 8;
+        }
+        if (lightningStrength > 0.01) {
+            ctx2d.fillStyle = `rgba(220, 236, 255, ${(lightningStrength * 0.28).toFixed(3)})`;
+            ctx2d.fillRect(0, 0, w, h);
+            lightningStrength *= 0.82;
+        }
+    } else {
+        lightningStrength = 0;
+    }
+
+    if (palette.isRain || palette.isStorm) {
+        currentFrameIntervalMs = FPS_STORM_INTERVAL_MS;
+    } else if (hasClouds || palette.isDust) {
+        currentFrameIntervalMs = FPS_CLOUD_INTERVAL_MS;
+    } else {
+        currentFrameIntervalMs = FPS_CLEAR_INTERVAL_MS;
+    }
+
+    emitSceneTelemetry(s, palette, sunScreen, moonScreen, moonActive, sunWarmth, nowMs);
+}
+
 function updateAndRender(dtSec, nowMs) {
     if (!initialized || contextLost) return;
+    if (renderBackend === 'canvas2d') {
+        renderCanvas2D(dtSec, nowMs);
+        return;
+    }
+    if (renderBackend !== 'webgl' || !renderer || !scene || !camera) return;
 
     animTime += dtSec;
     const s = getEffectiveSceneValues();
@@ -1507,67 +2032,17 @@ function updateAndRender(dtSec, nowMs) {
         currentFrameIntervalMs = FPS_CLEAR_INTERVAL_MS;
     }
 
-    renderer.render(scene, camera);
+    try {
+        renderer.render(scene, camera);
+    } catch (err) {
+        if (switchToCanvas2DFallback(err)) {
+            renderCanvas2D(0.033, nowMs);
+        }
+        return;
+    }
 
     // 7. Emit Theme + Dynamic Celestial Light Telemetry for Apple Weather HUD
-    if (onSceneUpdateCb && (forceTelemetry || nowMs - lastTelemetryTs >= TELEMETRY_INTERVAL_MS)) {
-        lastTelemetryTs = nowMs;
-        forceTelemetry = false;
-
-        let themeClass = 'theme-night';
-        if (s.sunAltDeg >= 8 && !palette.isStorm) themeClass = 'theme-day';
-        else if (s.sunAltDeg >= -5) themeClass = 'theme-dusk';
-
-        let cRgb = [125, 170, 235];
-        let glowX = 50;
-        let glowY = 22;
-        let intensity = 0.22;
-
-        if (s.sunAltDeg > -4) {
-            cRgb = lerpRgb([255, 244, 220], [255, 178, 96], sunWarmth);
-            glowX = sunScreen.xPct;
-            glowY = sunScreen.yPct;
-            intensity = clamp(smoothstep(-4, 14, s.sunAltDeg) * 0.92 * (1 - (s.cloudCover / 100) * 0.45), 0.28, 0.95);
-        } else if (moonActive) {
-            cRgb = [206, 224, 255];
-            glowX = moonScreen.xPct;
-            glowY = moonScreen.yPct;
-            intensity = clamp(s.moonFraction * 0.72 * (1 - (s.cloudCover / 100) * 0.40), 0.16, 0.72);
-        }
-
-        // Direction from celestial body toward right-side HUD (approx 86%, 48%)
-        const dx = 86 - glowX;
-        const dy = 48 - glowY;
-        const dist = Math.hypot(dx, dy) || 1;
-        const nx = dx / dist;
-        const ny = dy / dist;
-        // CSS linear-gradient angle pointing FROM the light source edge across the card
-        const shadowAngleDeg = Math.round((Math.atan2(nx, -ny) * 180) / Math.PI);
-        const shadowX = Number((nx * 14).toFixed(1));
-        const shadowY = Number((ny * 12 + 8).toFixed(1));
-
-        onSceneUpdateCb(themeClass, {
-            sunAltDeg: s.sunAltDeg,
-            moonAltDeg: s.moonAltDeg,
-            moonFraction: s.moonFraction,
-            moonPhase: s.moonPhase,
-            moonVisibleOverride: s.moonVisibleOverride,
-            celestialLight: {
-                r: Math.round(cRgb[0]),
-                g: Math.round(cRgb[1]),
-                b: Math.round(cRgb[2]),
-                glowX: Number(glowX.toFixed(1)),
-                glowY: Number(glowY.toFixed(1)),
-                intensity: Number(intensity.toFixed(2)),
-                shadowAngleDeg,
-                shadowX,
-                shadowY,
-                hudTint: themeClass === 'theme-day'
-                    ? `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, 0.10)`
-                    : `rgba(${Math.round(cRgb[0])}, ${Math.round(cRgb[1])}, ${Math.round(cRgb[2])}, ${(intensity * 0.08).toFixed(3)})`
-            }
-        });
-    }
+    emitSceneTelemetry(s, palette, sunScreen, moonScreen, moonActive, sunWarmth, nowMs);
 }
 
 function scheduleNextTick() {
@@ -1647,7 +2122,8 @@ const SkyEngine = {
             renderOnce();
         }
     },
-    renderOnce
+    renderOnce,
+    getBackend: () => renderBackend
 };
 
 window.SkyEngine = SkyEngine;

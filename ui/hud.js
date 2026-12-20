@@ -525,22 +525,27 @@ import SkyEngine from './sky-engine.js';
     const engine = SkyEngine || window.SkyEngine;
 
     function pushToSkyEngine() {
+        if (!engine || typeof engine.updateState !== 'function') return;
         const preset = appData.previewPreset ? PREVIEW_PRESETS[appData.previewPreset] : null;
         const cur = (appData.weather && appData.weather.current) || {};
-        engine.updateState({
-            lat: appData.latitude,
-            lon: appData.longitude,
-            cloudCover: preset ? preset.cloudCover : (cur.cloudCover ?? 0),
-            cloudCoverLow: preset ? (preset.cloudCoverLow ?? 0) : (cur.cloudCoverLow ?? 0),
-            cloudCoverMid: preset ? (preset.cloudCoverMid ?? 0) : (cur.cloudCoverMid ?? 0),
-            cloudCoverHigh: preset ? (preset.cloudCoverHigh ?? 0) : (cur.cloudCoverHigh ?? 0),
-            visibility: preset ? (preset.visibility ?? 24000) : (cur.visibility ?? 24000),
-            precipitation: preset ? (preset.precipitation ?? 0) : (cur.precipitation ?? 0),
-            rain: preset ? (preset.rain ?? 0) : (cur.rain ?? 0),
-            weatherCode: preset ? preset.weatherCode : (cur.weatherCode ?? 0),
-            windSpeed: preset ? preset.windSpeed : (cur.windSpeed ?? 8),
-            preview: preset || null
-        });
+        try {
+            engine.updateState({
+                lat: appData.latitude,
+                lon: appData.longitude,
+                cloudCover: preset ? preset.cloudCover : (cur.cloudCover ?? 0),
+                cloudCoverLow: preset ? (preset.cloudCoverLow ?? 0) : (cur.cloudCoverLow ?? 0),
+                cloudCoverMid: preset ? (preset.cloudCoverMid ?? 0) : (cur.cloudCoverMid ?? 0),
+                cloudCoverHigh: preset ? (preset.cloudCoverHigh ?? 0) : (cur.cloudCoverHigh ?? 0),
+                visibility: preset ? (preset.visibility ?? 24000) : (cur.visibility ?? 24000),
+                precipitation: preset ? (preset.precipitation ?? 0) : (cur.precipitation ?? 0),
+                rain: preset ? (preset.rain ?? 0) : (cur.rain ?? 0),
+                weatherCode: preset ? preset.weatherCode : (cur.weatherCode ?? 0),
+                windSpeed: preset ? preset.windSpeed : (cur.windSpeed ?? 8),
+                preview: preset || null
+            });
+        } catch (err) {
+            try { console.warn('[HUD] SkyEngine.updateState failed:', err); } catch (_) { }
+        }
     }
 
     function refreshAll() {
@@ -578,7 +583,11 @@ import SkyEngine from './sky-engine.js';
             refreshAll();
         } else if (msg.type === 'powerState') {
             isPaused = !!msg.paused;
-            engine.setPaused(isPaused);
+            try {
+                if (engine && typeof engine.setPaused === 'function') engine.setPaused(isPaused);
+            } catch (err) {
+                try { console.warn('[HUD] SkyEngine.setPaused failed:', err); } catch (_) { }
+            }
             if (isPaused) {
                 stopTick();
             } else {
@@ -590,7 +599,11 @@ import SkyEngine from './sky-engine.js';
             iqamaPreviewStartedAtMs = msg.preset === 'iqama-preview' ? Date.now() : null;
             pushToSkyEngine();
             refreshAll();
-            engine.renderOnce();
+            try {
+                if (engine && typeof engine.renderOnce === 'function') engine.renderOnce();
+            } catch (err) {
+                try { console.warn('[HUD] SkyEngine.renderOnce failed:', err); } catch (_) { }
+            }
         }
     }
 
@@ -614,51 +627,57 @@ import SkyEngine from './sky-engine.js';
     refreshAll();
     startTick();
 
-    engine.start((themeClass, scene) => {
-        if (themeClass !== currentTheme) {
-            el.body.classList.remove('theme-day', 'theme-dusk', 'theme-night');
-            el.body.classList.add(themeClass);
-            currentTheme = themeClass;
-        }
+    try {
+        if (engine && typeof engine.start === 'function') {
+            engine.start((themeClass, scene) => {
+                if (themeClass !== currentTheme) {
+                    el.body.classList.remove('theme-day', 'theme-dusk', 'theme-night');
+                    el.body.classList.add(themeClass);
+                    currentTheme = themeClass;
+                }
 
-        // Dynamic celestial light & shadow casting on Apple Weather / VisionOS HUD cards
-        if (scene && scene.celestialLight) {
-            const cl = scene.celestialLight;
-            const s = el.root.style;
-            s.setProperty('--celestial-light-rgb', `${cl.r}, ${cl.g}, ${cl.b}`);
-            s.setProperty('--celestial-light-color', `rgb(${cl.r}, ${cl.g}, ${cl.b})`);
-            s.setProperty('--celestial-glow-x', `${cl.glowX}%`);
-            s.setProperty('--celestial-glow-y', `${cl.glowY}%`);
-            s.setProperty('--celestial-intensity', String(cl.intensity));
-            s.setProperty('--hud-tint', cl.hudTint);
-            s.setProperty('--hud-shadow-angle', `${cl.shadowAngleDeg}deg`);
-            s.setProperty('--hud-shadow-x', `${cl.shadowX}px`);
-            s.setProperty('--hud-shadow-y', `${cl.shadowY}px`);
-        }
+                // Dynamic celestial light & shadow casting on Apple Weather / VisionOS HUD cards
+                if (scene && scene.celestialLight) {
+                    const cl = scene.celestialLight;
+                    const s = el.root.style;
+                    s.setProperty('--celestial-light-rgb', `${cl.r}, ${cl.g}, ${cl.b}`);
+                    s.setProperty('--celestial-light-color', `rgb(${cl.r}, ${cl.g}, ${cl.b})`);
+                    s.setProperty('--celestial-glow-x', `${cl.glowX}%`);
+                    s.setProperty('--celestial-glow-y', `${cl.glowY}%`);
+                    s.setProperty('--celestial-intensity', String(cl.intensity));
+                    s.setProperty('--hud-tint', cl.hudTint);
+                    s.setProperty('--hud-shadow-angle', `${cl.shadowAngleDeg}deg`);
+                    s.setProperty('--hud-shadow-x', `${cl.shadowX}px`);
+                    s.setProperty('--hud-shadow-y', `${cl.shadowY}px`);
+                }
 
-        // Natural everyday Arabic moon phase label
-        const isNightish = scene.sunAltDeg < 2;
-        const qualifies = scene.moonVisibleOverride !== undefined
-            ? (scene.moonVisibleOverride && scene.moonFraction >= 0.03)
-            : (scene.moonAltDeg > 0 && scene.moonFraction >= 0.03);
+                // Natural everyday Arabic moon phase label
+                const isNightish = scene.sunAltDeg < 2;
+                const qualifies = scene.moonVisibleOverride !== undefined
+                    ? (scene.moonVisibleOverride && scene.moonFraction >= 0.03)
+                    : (scene.moonAltDeg > 0 && scene.moonFraction >= 0.03);
 
-        if (isNightish && qualifies) {
-            lastMoonText = window.Astronomy.formatMoonPhaseLabel(scene.moonPhase, scene.moonFraction, appData.lang);
-        } else if (isNightish && (scene.moonFraction < 0.03 || scene.moonVisibleOverride === false)) {
-            lastMoonText = window.Astronomy.formatMoonPhaseLabel(0, 0, appData.lang);
-        } else {
-            lastMoonText = '';
-        }
+                if (isNightish && qualifies) {
+                    lastMoonText = window.Astronomy.formatMoonPhaseLabel(scene.moonPhase, scene.moonFraction, appData.lang);
+                } else if (isNightish && (scene.moonFraction < 0.03 || scene.moonVisibleOverride === false)) {
+                    lastMoonText = window.Astronomy.formatMoonPhaseLabel(0, 0, appData.lang);
+                } else {
+                    lastMoonText = '';
+                }
 
-        if (el.moonPhaseTag) {
-            if (lastMoonText) {
-                el.moonPhaseTag.textContent = lastMoonText;
-                el.moonPhaseTag.hidden = false;
-            } else {
-                el.moonPhaseTag.hidden = true;
-            }
+                if (el.moonPhaseTag) {
+                    if (lastMoonText) {
+                        el.moonPhaseTag.textContent = lastMoonText;
+                        el.moonPhaseTag.hidden = false;
+                    } else {
+                        el.moonPhaseTag.hidden = true;
+                    }
+                }
+            });
         }
-    });
+    } catch (err) {
+        try { console.warn('[HUD] SkyEngine.start failed; continuing with HUD only:', err); } catch (_) { }
+    }
 
     // Expose hook for manual preview testing in dev/browser
     window.SkyPrayerHUD = { handleIncomingMessage, PREVIEW_PRESETS };

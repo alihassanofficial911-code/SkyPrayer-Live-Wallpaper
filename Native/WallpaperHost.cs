@@ -12,9 +12,17 @@ public sealed record DesktopHierarchyInfo(
     IntPtr SiblingWorkerW)
 {
     public string DetectedLayout =>
-        DefViewInProgman != IntPtr.Zero ? "Win11-24H2+-RaisedDesktop (Progman)"
-        : TopLevelDefViewOwner != IntPtr.Zero ? "Classic-Sibling-WorkerW (Win10/Win11-23H2)"
-        : "Unknown";
+        Environment.OSVersion.Version.Build >= 26100
+            ? (DefViewInProgman != IntPtr.Zero
+                ? $"Win11-24H2+-RaisedDesktop (Progman, Build {Environment.OSVersion.Version.Build})"
+                : TopLevelDefViewOwner != IntPtr.Zero
+                    ? $"Win11-24H2+-SiblingWorkerW (Build {Environment.OSVersion.Version.Build})"
+                    : $"Unknown (Build {Environment.OSVersion.Version.Build})")
+            : (TopLevelDefViewOwner != IntPtr.Zero
+                ? $"Classic-Sibling-WorkerW (Win10/Win11<=23H2, Build {Environment.OSVersion.Version.Build})"
+                : DefViewInProgman != IntPtr.Zero
+                    ? $"Classic-Progman-NoWorkerW (Build {Environment.OSVersion.Version.Build})"
+                    : $"Unknown (Build {Environment.OSVersion.Version.Build})");
 }
 
 public sealed class WallpaperHost
@@ -106,6 +114,9 @@ public sealed class WallpaperHost
             return false;
         }
 
+        var osBuild = Environment.OSVersion.Version.Build;
+        var isWin11_24H2OrLater = osBuild >= 26100;
+
         // Request Windows to spawn/raise the desktop WorkerW layer behind icons.
         NativeMethods.SendMessageTimeout(
             progman, 0x052C, new IntPtr(0x0D), new IntPtr(0x01),
@@ -113,16 +124,52 @@ public sealed class WallpaperHost
 
         var info = InspectDesktopHierarchy();
 
-        // Fallback spawn message for older Win10/11 builds if no WorkerW appeared yet.
-        if (info.DefViewInProgman == IntPtr.Zero && info.SiblingWorkerW == IntPtr.Zero)
+        if (!isWin11_24H2OrLater)
         {
-            NativeMethods.SendMessageTimeout(
-                progman, 0x052C, IntPtr.Zero, IntPtr.Zero,
-                NativeMethods.SMTO_NORMAL | NativeMethods.SMTO_ABORTIFHUNG, 1000, out _);
-            info = InspectDesktopHierarchy();
+            // Strict Windows 10 & Windows 11 <= 23H2 path (Build < 26100):
+            // NEVER parent directly to Progman, because on Windows 10 that covers SHELLDLL_DefView (desktop icons).
+            if (info.SiblingWorkerW == IntPtr.Zero)
+            {
+                NativeMethods.SendMessageTimeout(
+                    progman, 0x052C, IntPtr.Zero, IntPtr.Zero,
+                    NativeMethods.SMTO_NORMAL | NativeMethods.SMTO_ABORTIFHUNG, 1000, out _);
+                info = InspectDesktopHierarchy();
+            }
+
+            // Give Windows 10 Explorer up to ~500ms to finish spawning the sibling WorkerW behind SHELLDLL_DefView.
+            for (int attempt = 0; attempt < 5 && info.SiblingWorkerW == IntPtr.Zero; attempt++)
+            {
+                Thread.Sleep(100);
+                info = InspectDesktopHierarchy();
+            }
+
+            if (info.SiblingWorkerW != IntPtr.Zero)
+            {
+                PrepareAsEmbeddedWallpaperWindow(windowHandle);
+                NativeMethods.SetParent(windowHandle, info.SiblingWorkerW);
+
+                var pt = new NativeMethods.POINT { X = targetScreenBounds.Left, Y = targetScreenBounds.Top };
+                NativeMethods.ScreenToClient(info.SiblingWorkerW, ref pt);
+
+                NativeMethods.SetWindowPos(
+                    windowHandle,
+                    NativeMethods.HWND_BOTTOM,
+                    pt.X, pt.Y,
+                    targetScreenBounds.Width, targetScreenBounds.Height,
+                    NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
+
+                AttachedParent = info.SiblingWorkerW;
+                ShellDefViewHandle = info.TopLevelDefView != IntPtr.Zero ? info.TopLevelDefView : info.DefViewInProgman;
+                Mode = "Classic-Sibling-WorkerW";
+                Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, WorkerW=0x{info.SiblingWorkerW:X}, DefViewOwner=0x{info.TopLevelDefViewOwner:X}, Bounds={targetScreenBounds})");
+                return NativeMethods.GetParent(windowHandle) == info.SiblingWorkerW;
+            }
+
+            Logger.Log($"WallpaperHost.Attach: sibling WorkerW not ready on OSBuild={osBuild} (Progman=0x{progman:X}, TopLevelDefViewOwner=0x{info.TopLevelDefViewOwner:X}); refusing to parent to Progman so desktop icons stay visible.");
+            return false;
         }
 
-        // Branch A: Windows 11 24H2 / 25H2 / 26H2 raised desktop — SHELLDLL_DefView lives directly under Progman.
+        // Branch A (Windows 11 24H2+ / Build >= 26100): raised desktop — SHELLDLL_DefView lives directly under Progman.
         if (info.DefViewInProgman != IntPtr.Zero)
         {
             PrepareAsEmbeddedWallpaperWindow(windowHandle);
@@ -142,11 +189,11 @@ public sealed class WallpaperHost
             AttachedParent = progman;
             ShellDefViewHandle = info.DefViewInProgman;
             Mode = "Win11-24H2-Progman";
-            Logger.Log($"WallpaperHost attached via {Mode} (Progman=0x{progman:X}, DefView=0x{info.DefViewInProgman:X}, ChildWorkerW=0x{info.ChildWorkerWInProgman:X}, Bounds={targetScreenBounds})");
+            Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, Progman=0x{progman:X}, DefView=0x{info.DefViewInProgman:X}, ChildWorkerW=0x{info.ChildWorkerWInProgman:X}, Bounds={targetScreenBounds})");
             return NativeMethods.GetParent(windowHandle) == progman;
         }
 
-        // Branch B: Classic Windows 10 / Windows 11 23H2 sibling WorkerW behind SHELLDLL_DefView owner.
+        // Branch B (Win11 24H2+ fallback if classic sibling WorkerW layout is active).
         if (info.TopLevelDefViewOwner != IntPtr.Zero && info.SiblingWorkerW != IntPtr.Zero)
         {
             PrepareAsEmbeddedWallpaperWindow(windowHandle);
@@ -157,19 +204,19 @@ public sealed class WallpaperHost
 
             NativeMethods.SetWindowPos(
                 windowHandle,
-                IntPtr.Zero,
+                NativeMethods.HWND_BOTTOM,
                 pt.X, pt.Y,
                 targetScreenBounds.Width, targetScreenBounds.Height,
-                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_FRAMECHANGED);
+                NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW | NativeMethods.SWP_FRAMECHANGED);
 
             AttachedParent = info.SiblingWorkerW;
             ShellDefViewHandle = info.TopLevelDefView;
             Mode = "Classic-Sibling-WorkerW";
-            Logger.Log($"WallpaperHost attached via {Mode} (WorkerW=0x{info.SiblingWorkerW:X}, Bounds={targetScreenBounds})");
+            Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, WorkerW=0x{info.SiblingWorkerW:X}, DefViewOwner=0x{info.TopLevelDefViewOwner:X}, Bounds={targetScreenBounds})");
             return NativeMethods.GetParent(windowHandle) == info.SiblingWorkerW;
         }
 
-        // Branch C: Fallback directly under child WorkerW or Progman at HWND_BOTTOM.
+        // Branch C (Win11 24H2+ only): Fallback directly under child WorkerW or Progman at HWND_BOTTOM.
         var fallbackParent = info.ChildWorkerWInProgman != IntPtr.Zero ? info.ChildWorkerWInProgman : progman;
         PrepareAsEmbeddedWallpaperWindow(windowHandle);
         NativeMethods.SetParent(windowHandle, fallbackParent);
@@ -187,7 +234,7 @@ public sealed class WallpaperHost
         AttachedParent = fallbackParent;
         ShellDefViewHandle = info.TopLevelDefView;
         Mode = "Fallback";
-        Logger.Log($"WallpaperHost attached via {Mode} (Parent=0x{fallbackParent:X}, Bounds={targetScreenBounds})");
+        Logger.Log($"WallpaperHost attached via {Mode} (OSBuild={osBuild}, Parent=0x{fallbackParent:X}, Bounds={targetScreenBounds})");
         return true;
     }
 
@@ -203,8 +250,6 @@ public sealed class WallpaperHost
             : NativeMethods.HWND_BOTTOM;
 
         var flags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW;
-        if (Mode == "Classic-Sibling-WorkerW")
-            flags |= NativeMethods.SWP_NOZORDER;
 
         NativeMethods.SetWindowPos(
             windowHandle, insertAfter, pt.X, pt.Y,
