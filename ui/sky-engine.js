@@ -88,14 +88,23 @@ function computeSkyPalette(sunAltDeg, effectiveCloud, weatherCode, visibility, w
     );
 
     if (overcast > 0.01) {
-        const ns = Math.max(0.14, bright);
-        const tTop = isStorm ? [18, 24, 36] : [86 * ns, 102 * ns, 124 * ns];
-        const tMid = isStorm ? [26, 34, 48] : [112 * ns, 126 * ns, 144 * ns];
-        const tHor = isStorm ? [36, 46, 62] : [138 * ns, 150 * ns, 166 * ns];
-        top = lerpRgb(top, tTop, overcast * 0.85);
-        mid = lerpRgb(mid, tMid, overcast * 0.80);
-        hor = lerpRgb(hor, tHor, overcast * 0.74);
-        bright *= lerp(1, 0.72, overcast);
+        const isNightPal = bright < 0.14;
+        if (isNightPal) {
+            // Keep deep dark navy sky (#040814) in cloud rifts instead of washing to flat charcoal gray
+            top = lerpRgb(top, [4, 8, 20], overcast * 0.65);
+            mid = lerpRgb(mid, [6, 12, 26], overcast * 0.55);
+            hor = lerpRgb(hor, [11, 18, 34], overcast * 0.45);
+            bright *= lerp(1, 0.88, overcast);
+        } else {
+            const ns = Math.max(0.14, bright);
+            const tTop = isStorm ? [18, 24, 36] : [86 * ns, 102 * ns, 124 * ns];
+            const tMid = isStorm ? [26, 34, 48] : [112 * ns, 126 * ns, 144 * ns];
+            const tHor = isStorm ? [36, 46, 62] : [138 * ns, 150 * ns, 166 * ns];
+            top = lerpRgb(top, tTop, overcast * 0.85);
+            mid = lerpRgb(mid, tMid, overcast * 0.80);
+            hor = lerpRgb(hor, tHor, overcast * 0.74);
+            bright *= lerp(1, 0.72, overcast);
+        }
     }
 
     if (isDust) {
@@ -539,7 +548,8 @@ float fbm3(vec2 p) {
 float cloudDeck(vec2 p, float coverage, float softness) {
     if (coverage < 0.02) return 0.0;
     float n = fbm3(p);
-    float thresh = mix(0.75, 0.22, clamp(coverage, 0.0, 1.0));
+    // Clamp upper coverage threshold at 0.34 so even 100% overcast retains dark rifts & billow structure
+    float thresh = mix(0.68, 0.34, clamp(coverage, 0.0, 0.92));
     return smoothstep(thresh, thresh + softness, n);
 }
 
@@ -547,72 +557,90 @@ void main() {
     float aspect = uResolution.x / max(1.0, uResolution.y);
     float y = clamp(vUv.y, 0.0, 1.0);
 
-    // Perspective sky plane mapping so clouds naturally recede toward the horizon
-    float skyY = y + 0.23;
+    // Balanced perspective sky plane mapping — avoids zenith stretching while keeping horizon depth
+    float skyY = y + 0.42;
     vec2 skyP = vec2((vUv.x - 0.5) * aspect / skyY, 1.0 / skyY);
     float windDrift = uTime * (0.009 + clamp(uWind, 2.0, 45.0) * 0.00075);
 
-    float horizFade = smoothstep(0.03, 0.24, y);
+    float horizFade = smoothstep(0.03, 0.22, y);
     vec2 toLight = uLightUv - vUv;
     toLight.x *= aspect;
     float lightDist = length(toLight);
 
     float forward = pow(max(1.0 - clamp(lightDist * 1.48, 0.0, 1.0), 0.0), 2.8) * uLightStrength;
+    float moonProximity = exp(-lightDist * 1.95) * (0.28 + 0.72 * uMoonIllum) * uNightFactor;
     // Analytical vertical/directional gradient replaces expensive multi-tap offset sampling
-    float litHeightBias = clamp(0.32 + 0.45 * y + 0.28 * forward, 0.0, 1.0);
+    float litHeightBias = clamp(0.28 + 0.42 * y + 0.34 * forward + 0.30 * moonProximity, 0.0, 1.0);
 
     vec3 col = vec3(0.0);
     float alpha = 0.0;
 
     if (uWispyMode > 0.5) {
         // Tier 2 (5%–15%): single 3-octave pass for delicate high-altitude wispy cirrus streaks
-        float cStr = fbm3(skyP * vec2(0.85, 3.10) + vec2(windDrift * 0.36, 0.2));
-        float filament = smoothstep(0.58, 0.88, cStr);
+        float cStr = fbm3(skyP * vec2(1.40, 1.80) + vec2(windDrift * 0.36, 0.2));
+        float filament = smoothstep(0.56, 0.80, cStr);
         float aW = filament * uWispyOpacity * horizFade;
         if (aW > 0.004) {
             col = mix(uCloudShadow, uCloudLit, 0.78) + uLightColor * forward * 0.62;
             alpha = aW;
         }
     } else {
-        // Tier 3 (>=15% or rain/storm): sleek 3-octave multi-deck clouds with single-pass analytical lighting
-        // Wider horizontal ratios prevent vertical column stretching near the zenith
-        float dHigh = cloudDeck(skyP * vec2(1.45, 1.25) + vec2(windDrift * 0.38, 0.4), uCoverHigh, 0.30);
-        float dMid = cloudDeck(skyP * vec2(1.75, 1.35) + vec2(windDrift * 0.68, 2.1), uCoverMid, 0.24);
-        float dLow = cloudDeck(skyP * vec2(2.30, 1.70) + vec2(windDrift * 1.05, 5.3), uCoverLow, 0.22);
+        // Tier 3 (>=15% or WMO 2/3 or rain/storm): crisp 3-octave multi-deck billowing clouds
+        // Directional offset toward light gives true 3D volumetric slope lighting (ZERO contour rings!)
+        vec2 lightDir = lightDist > 0.001 ? normalize(vec2(toLight.x, toLight.y)) : vec2(0.0, 1.0);
+        vec2 pHigh = skyP * vec2(2.15, 1.85) + vec2(windDrift * 0.38, 0.7);
+        vec2 pMid  = skyP * vec2(2.70, 2.20) + vec2(windDrift * 0.68, 2.6);
+        vec2 pLow  = skyP * vec2(3.30, 2.60) + vec2(windDrift * 1.05, 5.9);
 
-        // Single-pass analytical optical shading & Beer-Lambert silver-lining rims
-        float shadowMid = clamp(mix(0.84, 0.24, dMid) * (0.72 + 0.28 * litHeightBias), 0.0, 1.0);
-        float shadowLow = clamp(mix(0.78, 0.18, dLow) * (0.65 + 0.35 * litHeightBias), 0.0, 1.0);
-        float edgeTrans = 1.0 - smoothstep(0.28, 0.90, dLow * 0.7 + dMid * 0.5);
-        float silverRim = forward * (0.35 + 0.95 * edgeTrans) * 1.15;
+        float nHigh = fbm3(pHigh);
+        float nMid  = fbm3(pMid);
+        float nLow  = fbm3(pLow);
 
-        // Silver-blue moonlight forward-scattering / rim glow around the 3D Moon at night
-        float moonForward = exp(-lightDist * 2.15) * (0.30 + 0.70 * uMoonIllum) * uNightFactor;
-        float moonRim = moonForward * (0.38 + 1.10 * edgeTrans);
-        vec3 moonSilverCol = vec3(0.68, 0.81, 0.98);
-        float nightAlphaBoost = 1.0 + 0.28 * uNightFactor;
+        float tHigh = mix(0.68, 0.35, clamp(uCoverHigh, 0.0, 0.92));
+        float tMid  = mix(0.68, 0.35, clamp(uCoverMid,  0.0, 0.92));
+        float tLow  = mix(0.68, 0.35, clamp(uCoverLow,  0.0, 0.92));
+
+        float dHigh = uCoverHigh < 0.02 ? 0.0 : smoothstep(tHigh, tHigh + 0.24, nHigh);
+        float dMid  = uCoverMid  < 0.02 ? 0.0 : smoothstep(tMid,  tMid  + 0.22, nMid);
+        float dLow  = uCoverLow  < 0.02 ? 0.0 : smoothstep(tLow,  tLow  + 0.20, nLow);
+
+        // Single directional slope sample toward the Moon/Sun for soft photographic billowing relief
+        vec2 slopeStep = lightDir * 0.28 + vec2(0.0, 0.14);
+        float nMidLit = fbm3(pMid + slopeStep);
+        float nLowLit = fbm3(pLow + slopeStep * 1.15);
+        float billowMid = clamp((nMidLit - nMid) * 3.2 + 0.42 + 0.30 * litHeightBias, 0.0, 1.0);
+        float billowLow = clamp((nLowLit - nLow) * 3.6 + 0.36 + 0.32 * litHeightBias, 0.0, 1.0);
+
+        // Luminous silver-slate moonlight top/edge scattering (#4A628A -> #8FA9CC near Moon)
+        vec3 moonSilverEdge = vec3(0.56, 0.66, 0.80); // #8FA9CC
+        vec3 moonRimBoost = mix(vec3(0.29, 0.38, 0.54), moonSilverEdge, clamp(moonProximity * 1.45, 0.0, 1.0));
+        float nightRimWeight = uNightFactor * (0.35 + 0.65 * uMoonIllum);
 
         // Composite High -> Mid -> Low
         if (dHigh > 0.01) {
-            float aH = clamp(dHigh * 0.26 * nightAlphaBoost * horizFade, 0.0, 0.80);
-            vec3 cH = mix(uCloudShadow, uCloudLit, 0.78) + uLightColor * forward * 0.38 + moonSilverCol * moonForward * 0.20;
+            float aH = clamp(dHigh * (0.34 + 0.16 * uNightFactor) * horizFade, 0.0, 0.72);
+            vec3 cH = mix(uCloudShadow, uCloudLit, 0.35 + 0.50 * smoothstep(tHigh, 0.78, nHigh));
+            cH += moonRimBoost * moonProximity * 0.38 * nightRimWeight;
+            cH += uLightColor * forward * 0.32 * (1.0 - uNightFactor);
             col = mix(col, cH, aH);
             alpha = max(alpha, aH);
         }
 
         if (dMid > 0.01) {
-            float aM = clamp(dMid * (0.52 + 0.18 * uStormFactor) * nightAlphaBoost * horizFade, 0.0, 0.90);
-            vec3 cM = mix(uCloudShadow, uCloudLit, shadowMid) + uLightColor * silverRim * 0.50 + moonSilverCol * moonRim * 0.44;
+            float aM = clamp(dMid * (0.64 + 0.16 * uStormFactor) * horizFade, 0.0, 0.90);
+            vec3 cM = mix(uCloudShadow, uCloudLit, billowMid);
+            cM += moonRimBoost * pow(billowMid, 1.6) * (0.28 + 0.72 * moonProximity) * nightRimWeight;
+            cM += uLightColor * forward * billowMid * 0.48 * (1.0 - uNightFactor);
             col = mix(col, cM, aM);
             alpha = 1.0 - (1.0 - alpha) * (1.0 - aM);
         }
 
         if (dLow > 0.01) {
-            float aL = clamp(dLow * (0.68 + 0.22 * uStormFactor) * nightAlphaBoost * horizFade, 0.0, 0.92);
-            vec3 darkUnder = uCloudShadow * (1.0 - 0.42 * uStormFactor);
-            vec3 cL = mix(darkUnder, uCloudLit, shadowLow);
-            cL += uLightColor * silverRim * 0.72;
-            cL += moonSilverCol * moonRim * 0.56;
+            float aL = clamp(dLow * (0.76 + 0.16 * uStormFactor) * horizFade, 0.0, 0.94);
+            vec3 darkUnder = uCloudShadow * (1.0 - 0.32 * uStormFactor);
+            vec3 cL = mix(darkUnder, uCloudLit, billowLow);
+            cL += moonRimBoost * pow(billowLow, 1.5) * (0.34 + 0.80 * moonProximity) * nightRimWeight;
+            cL += uLightColor * forward * billowLow * 0.65 * (1.0 - uNightFactor);
             cL += vec3(0.78, 0.88, 1.0) * uLightning * (0.55 + 0.45 * dLow);
             col = mix(col, cL, aL);
             alpha = 1.0 - (1.0 - alpha) * (1.0 - aL);
@@ -641,6 +669,88 @@ void main() {
 
     if (alpha < 0.005) discard;
     gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+}
+`;
+
+// Lightweight foreground cloud veil positioned strictly in front of the 3D Moon
+const FOREGROUND_CLOUD_VEIL_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+
+uniform float uTime;
+uniform float uWind;
+uniform vec2 uResolution;
+uniform vec2 uMoonUv;
+uniform float uMoonIllum;
+uniform float uNightFactor;
+uniform float uCloudFactor; // 0..1 (hidden when effective cloud < 25%)
+uniform vec3 uCloudLit;
+uniform vec3 uCloudShadow;
+
+float hash21(vec2 p) {
+    p = fract(p * vec2(127.1, 311.7));
+    p += dot(p, p + 34.56);
+    return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+
+float fbm3(vec2 p) {
+    float v = 0.0;
+    float a = 0.54;
+    mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    for (int i = 0; i < 3; i++) {
+        v += a * vnoise(p);
+        p = rot * p * 2.08;
+        a *= 0.48;
+    }
+    return v;
+}
+
+void main() {
+    float aspect = uResolution.x / max(1.0, uResolution.y);
+    float y = clamp(vUv.y, 0.0, 1.0);
+    float horizFade = smoothstep(0.05, 0.28, y);
+
+    vec2 toMoon = vUv - uMoonUv;
+    toMoon.x *= aspect;
+    float moonDist = length(toMoon);
+
+    // Faster foreground parallax wispy bands curving diagonally across the Moon disk
+    // Guarantees crisp contrast between sharp craters (clear breaks) and milky silver cloud wisps
+    float drift = uTime * (0.014 + clamp(uWind, 2.0, 45.0) * 0.00110);
+    float n1 = fbm3(vec2(toMoon.x * 4.8 + drift * 1.5, toMoon.y * 9.0 + 0.35 * sin(toMoon.x * 5.5)) + vec2(2.3, 1.1));
+    float nWarp = (n1 - 0.45) * 0.042;
+
+    // Slight diagonal tilt across the Moon face for natural photographic cloud drift
+    float yDiag = toMoon.y - toMoon.x * 0.18;
+    float lowerBand = exp(-pow((yDiag + 0.010 + nWarp) * 11.5, 2.0)) * exp(-pow(toMoon.x * 1.45, 2.0));
+    float upperWisp = exp(-pow((yDiag - 0.048 - nWarp * 0.7) * 20.0, 2.0)) * exp(-pow((toMoon.x + 0.025) * 2.2, 2.0));
+    float ambientStreaks = smoothstep(mix(0.60, 0.42, uCloudFactor), 0.78, n1) * exp(-moonDist * 2.6) * 0.45;
+    float overcastVeil = smoothstep(0.55, 1.0, uCloudFactor) * exp(-moonDist * 5.0) * 0.16;
+
+    float veilShape = clamp(lowerBand * (0.68 + 0.62 * smoothstep(0.20, 0.68, n1)) + upperWisp * 0.55 + ambientStreaks, 0.0, 1.0);
+
+    // Smoothly scale alpha: ~0.22 partly cloudy -> ~0.58 heavily overcast
+    float targetAlpha = mix(0.22, 0.58, smoothstep(0.25, 0.90, uCloudFactor));
+    float alpha = clamp(veilShape * targetAlpha + overcastVeil, 0.0, 0.58) * horizFade;
+    if (alpha < 0.005) discard;
+
+    // Luminous silver-white backlit edges over the Moon + rich slate-blue ribbon core
+    float forwardScatter = exp(-moonDist * 4.5) * (0.50 + 0.50 * uMoonIllum) * uNightFactor;
+    vec3 coreSlate = mix(uCloudShadow, uCloudLit, 0.72);
+    vec3 veilCol = mix(coreSlate, vec3(0.90, 0.95, 1.0), clamp(forwardScatter, 0.0, 0.96));
+
+    gl_FragColor = vec4(veilCol, clamp(alpha, 0.0, 0.58));
 }
 `;
 
@@ -758,6 +868,7 @@ let moonSunLight = null;
 let moonEarthLight = null;
 let moonAmbientLight = null;
 let cloudMesh = null;
+let foregroundCloudMesh = null;
 let rainLines = null;
 let dustPoints = null;
 
@@ -831,6 +942,9 @@ function updateFrustumMetrics() {
     }
     if (cloudMesh) {
         cloudMesh.material.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
+    }
+    if (foregroundCloudMesh) {
+        foregroundCloudMesh.material.uniforms.uResolution.value.set(width * pixelRatio, height * pixelRatio);
     }
     if (dustPoints) {
         dustPoints.material.uniforms.uPixelRatio.value = pixelRatio;
@@ -969,7 +1083,7 @@ function buildRain() {
     });
 
     const lines = new THREE.LineSegments(geo, mat);
-    lines.renderOrder = 5;
+    lines.renderOrder = 6;
     lines.frustumCulled = false;
     lines.visible = false;
     return lines;
@@ -1008,7 +1122,7 @@ function buildDust() {
     });
 
     const pts = new THREE.Points(geo, mat);
-    pts.renderOrder = 5;
+    pts.renderOrder = 6;
     pts.frustumCulled = false;
     pts.visible = false;
     return pts;
@@ -1124,6 +1238,7 @@ function switchToCanvas2DFallback(reason) {
     moonEarthLight = null;
     moonAmbientLight = null;
     cloudMesh = null;
+    foregroundCloudMesh = null;
     rainLines = null;
     dustPoints = null;
 
@@ -1241,7 +1356,7 @@ function initThree() {
         });
         sunCoronaMesh = new THREE.Mesh(sunCoronaGeo, sunCoronaMat);
         sunCoronaMesh.position.z = -0.35;
-        sunCoronaMesh.renderOrder = 2;
+        sunCoronaMesh.renderOrder = 3;
         sunGroup.add(sunCoronaMesh);
 
         const sunGeo = new THREE.SphereGeometry(sunRadius, 64, 64);
@@ -1260,12 +1375,12 @@ function initThree() {
             }
         });
         sunMesh = new THREE.Mesh(sunGeo, sunMat);
-        sunMesh.renderOrder = 3;
+        sunMesh.renderOrder = 4;
         sunGroup.add(sunMesh);
         sunGroup.visible = false;
         scene.add(sunGroup);
 
-        // Layer 2 & 3: 3D Moon Group (Fresnel Halo behind + High-Seg NASA LRO Sphere)
+        // Layer 3 & 4: 3D Moon Group (Smooth Halo behind + High-Seg NASA LRO Sphere)
         moonGroup = new THREE.Group();
         const moonRadius = 4.13 * 0.145;
 
@@ -1288,7 +1403,7 @@ function initThree() {
         });
         moonHaloMesh = new THREE.Mesh(moonHaloGeo, moonHaloMat);
         moonHaloMesh.position.z = -0.5;
-        moonHaloMesh.renderOrder = 2;
+        moonHaloMesh.renderOrder = 3;
         moonGroup.add(moonHaloMesh);
 
         const texLoader = new THREE.TextureLoader();
@@ -1329,7 +1444,7 @@ function initThree() {
             );
         };
         moonMesh = new THREE.Mesh(moonGeo, moonMat);
-        moonMesh.renderOrder = 3;
+        moonMesh.renderOrder = 4;
         // Rotate so NASA LRO's Near Side (u=0.5) faces the viewer
         moonMesh.rotation.y = -Math.PI * 0.5;
         moonGroup.add(moonMesh);
@@ -1383,12 +1498,39 @@ function initThree() {
             }
         });
         cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
-        cloudMesh.renderOrder = 4;
+        cloudMesh.renderOrder = 2;
         cloudMesh.frustumCulled = false;
         cloudMesh.visible = false;
         scene.add(cloudMesh);
 
-        // Layer 5: GPU Weather Particles
+        // Layer 5: Translucent Foreground Cloud Veil drifting strictly IN FRONT of the 3D Moon
+        const fgCloudGeo = new THREE.PlaneGeometry(2, 2);
+        const fgCloudMat = new THREE.ShaderMaterial({
+            vertexShader: FULLSCREEN_VERT,
+            fragmentShader: FOREGROUND_CLOUD_VEIL_FRAG,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+            toneMapped: false,
+            uniforms: {
+                uTime: { value: 0 },
+                uWind: { value: 8 },
+                uResolution: { value: new THREE.Vector2(width, height) },
+                uMoonUv: { value: new THREE.Vector2(0.5, 0.7) },
+                uMoonIllum: { value: 0.5 },
+                uNightFactor: { value: 0 },
+                uCloudFactor: { value: 0 },
+                uCloudLit: { value: new THREE.Vector3(0.45, 0.55, 0.72) },
+                uCloudShadow: { value: new THREE.Vector3(0.06, 0.09, 0.16) }
+            }
+        });
+        foregroundCloudMesh = new THREE.Mesh(fgCloudGeo, fgCloudMat);
+        foregroundCloudMesh.renderOrder = 5;
+        foregroundCloudMesh.frustumCulled = false;
+        foregroundCloudMesh.visible = false;
+        scene.add(foregroundCloudMesh);
+
+        // Layer 6: GPU Weather Particles
         rainLines = buildRain();
         scene.add(rainLines);
 
@@ -1635,7 +1777,13 @@ function renderCanvas2D(dtSec, nowMs) {
 
     animTime += dtSec;
     const s = getEffectiveSceneValues();
-    const palette = computeSkyPalette(s.sunAltDeg, s.cloudCover, s.weatherCode, s.visibility, s.windSpeed);
+
+    // WMO Consistency Rule: ensure overcast (wmo=3) and partly cloudy (wmo=2) never render blank
+    let effectiveCloud = s.cloudCover;
+    if (s.weatherCode === 3) effectiveCloud = Math.max(effectiveCloud, 75);
+    else if (s.weatherCode === 2) effectiveCloud = Math.max(effectiveCloud, 40);
+
+    const palette = computeSkyPalette(s.sunAltDeg, effectiveCloud, s.weatherCode, s.visibility, s.windSpeed);
     const nightFactor = smoothstep(-2.5, -11.5, s.sunAltDeg);
     const sunScreen = projectCelestialToScreenPct(s.sunAzDeg, s.sunAltDeg);
     const moonScreen = projectCelestialToScreenPct(s.moonAzDeg, s.moonAltDeg);
@@ -1837,7 +1985,13 @@ function updateAndRender(dtSec, nowMs) {
 
     animTime += dtSec;
     const s = getEffectiveSceneValues();
-    const palette = computeSkyPalette(s.sunAltDeg, s.cloudCover, s.weatherCode, s.visibility, s.windSpeed);
+
+    // WMO Consistency Rule: ensure overcast (wmo=3) and partly cloudy (wmo=2) never render blank
+    let effectiveCloud = s.cloudCover;
+    if (s.weatherCode === 3) effectiveCloud = Math.max(effectiveCloud, 75);
+    else if (s.weatherCode === 2) effectiveCloud = Math.max(effectiveCloud, 40);
+
+    const palette = computeSkyPalette(s.sunAltDeg, effectiveCloud, s.weatherCode, s.visibility, s.windSpeed);
 
     // Visibility gating rules
     const nightFactor = smoothstep(-2.5, -11.5, s.sunAltDeg);
@@ -1892,7 +2046,7 @@ function updateAndRender(dtSec, nowMs) {
     su.uSunVisible.value = sunOpacity;
     su.uMoonVisible.value = moonOpacity;
     su.uMoonIllum.value = s.moonFraction;
-    su.uCloudCover.value = s.cloudCover;
+    su.uCloudCover.value = effectiveCloud;
     su.uNightFactor.value = nightFactor;
     su.uVisibilityFog.value = visFog;
     su.uDustFactor.value = dustFactor;
@@ -1901,7 +2055,7 @@ function updateAndRender(dtSec, nowMs) {
 
     // 2. Update Crisp Multi-Magnitude Starfield (spatial moonlight glare falloff)
     const starNightVis = smoothstep(-2.5, -11.0, s.sunAltDeg);
-    const cloudStarMask = clamp(1.0 - (s.cloudCover / 78.0), 0, 1);
+    const cloudStarMask = clamp(1.0 - (effectiveCloud / 78.0), 0, 1);
     const globalMoonContrast = moonActive ? lerp(1.0, 0.74, s.moonFraction) : 1.0;
 
     starsPoints.visible = starNightVis > 0.01 && cloudStarMask > 0.01;
@@ -1964,11 +2118,12 @@ function updateAndRender(dtSec, nowMs) {
         const mhu = moonHaloMesh.material.uniforms;
         mhu.uOpacity.value = moonOpacity;
         mhu.uIllum.value = s.moonFraction;
-        mhu.uCloudScatter.value = clamp(s.cloudCover / 100, 0, 1);
+        mhu.uCloudScatter.value = clamp(effectiveCloud / 100, 0, 1);
     }
 
-    // 5. Strict Zero-Cloud Gate (< 15%): clear & mostly-clear skies skip the cloud fragment shader completely
-    const hasVolumetricClouds = s.cloudCover >= 15 || palette.isRain || palette.isStorm;
+    // 5. Strict Zero-Cloud Gate (< 15% and wmo=0): clear skies skip the cloud shader completely
+    const isTrulyClear = effectiveCloud < 15 && s.weatherCode === 0;
+    const hasVolumetricClouds = !isTrulyClear && (effectiveCloud >= 15 || s.weatherCode === 2 || s.weatherCode === 3 || palette.isRain || palette.isStorm);
     const isWispyTier = false;
     const needCloudLayer = hasVolumetricClouds || visFog > 0.01 || dustFactor > 0.01;
     cloudMesh.visible = needCloudLayer;
@@ -1976,14 +2131,13 @@ function updateAndRender(dtSec, nowMs) {
         let cLow = s.cloudLow / 100;
         let cMid = s.cloudMid / 100;
         let cHigh = s.cloudHigh / 100;
-        // Ensure total cloud cover visibly renders layered decks even if API omits layer split
-        if (hasVolumetricClouds && (cLow + cMid + cHigh) < 0.08) {
-            const tot = s.cloudCover / 100;
-            cLow = tot * 0.55;
-            cMid = tot * 0.65;
-            cHigh = tot * 0.45;
-        }
-        if (!hasVolumetricClouds) {
+        // Synthesize structural low/mid billowing decks when API reports only high overcast (e.g. low=0, high=100)
+        if (hasVolumetricClouds) {
+            const tot = effectiveCloud / 100;
+            cLow = Math.min(0.86, Math.max(cLow, tot * 0.62));
+            cMid = Math.min(0.88, Math.max(cMid, tot * 0.78));
+            cHigh = Math.min(0.82, Math.max(cHigh, tot * 0.55));
+        } else {
             cLow = 0;
             cMid = 0;
             cHigh = 0;
@@ -1993,27 +2147,27 @@ function updateAndRender(dtSec, nowMs) {
         const lightUvX = useSunLight ? sunUvX : (moonActive ? moonUvX : 0.5);
         const lightUvY = useSunLight ? sunUvY : (moonActive ? moonUvY : 0.85);
         const lightStrength = useSunLight
-            ? smoothstep(-4, 6, s.sunAltDeg) * (1 - clamp(s.cloudCover / 150, 0, 0.5))
-            : (moonActive ? (0.45 + 0.55 * s.moonFraction) : 0.10);
+            ? smoothstep(-4, 6, s.sunAltDeg) * (1 - clamp(effectiveCloud / 150, 0, 0.5))
+            : (moonActive ? (0.50 + 0.50 * s.moonFraction) : 0.10);
 
         const lightRgb = useSunLight
             ? lerpRgb([255, 240, 210], [255, 168, 86], sunWarmth)
-            : (moonActive ? [188, 214, 255] : [96, 122, 168]);
+            : (moonActive ? [196, 218, 250] : [96, 122, 168]);
 
         const litBase = lerpRgb([132, 148, 178], [248, 246, 244], clamp(palette.bright * 1.15, 0, 1));
         let litTinted = useSunLight && sunWarmth > 0.25
             ? lerpRgb(litBase, [255, 188, 132], sunWarmth * 0.58)
             : litBase;
-        let shdBase = lerpRgb([22, 32, 54], [122, 136, 158], clamp(palette.bright, 0, 1));
+        let shdBase = lerpRgb([14, 23, 41], [122, 136, 158], clamp(palette.bright, 0, 1));
 
-        // Nighttime cloud body contrast (#1B2B48 shadow -> #2B4168 lit against #070D1D sky)
+        // High-contrast nighttime moonlight palette: #0E1729 undersides -> #4A628A lit tops/edges
         if (nightFactor > 0.05) {
-            shdBase = lerpRgb(shdBase, [27, 43, 72], nightFactor * 0.92);
-            litTinted = lerpRgb(litTinted, [43, 65, 104], nightFactor * 0.88);
+            shdBase = lerpRgb(shdBase, [14, 23, 41], nightFactor * 0.96);
+            litTinted = lerpRgb(litTinted, [74, 98, 138], nightFactor * 0.94);
         }
 
         const wispyOpacity = isWispyTier
-            ? lerp(0.10, 0.18, clamp((s.cloudCover - 5) / 10, 0, 1))
+            ? lerp(0.10, 0.18, clamp((effectiveCloud - 5) / 10, 0, 1))
             : 0.0;
 
         const cu = cloudMesh.material.uniforms;
@@ -2027,7 +2181,7 @@ function updateAndRender(dtSec, nowMs) {
         cu.uCoverLow.value = cLow;
         cu.uCoverMid.value = cMid;
         cu.uCoverHigh.value = cHigh;
-        cu.uCoverTotal.value = s.cloudCover / 100;
+        cu.uCoverTotal.value = effectiveCloud / 100;
         cu.uWispyMode.value = isWispyTier ? 1.0 : 0.0;
         cu.uWispyOpacity.value = wispyOpacity;
         cu.uVisibilityFog.value = visFog;
@@ -2037,6 +2191,25 @@ function updateAndRender(dtSec, nowMs) {
         cu.uBright.value = palette.bright;
         cu.uNightFactor.value = nightFactor;
         cu.uMoonIllum.value = moonActive ? s.moonFraction : 0.0;
+
+        // 5B. Foreground translucent cloud veil drifting ACROSS the 3D Moon (>= 25% effective cover)
+        if (foregroundCloudMesh) {
+            const showFgVeil = effectiveCloud >= 25 || palette.isRain || palette.isStorm;
+            foregroundCloudMesh.visible = showFgVeil;
+            if (showFgVeil) {
+                const fgu = foregroundCloudMesh.material.uniforms;
+                fgu.uTime.value = animTime;
+                fgu.uWind.value = s.windSpeed;
+                fgu.uMoonUv.value.set(moonUvX, moonUvY);
+                fgu.uMoonIllum.value = moonActive ? s.moonFraction : 0.0;
+                fgu.uNightFactor.value = nightFactor;
+                fgu.uCloudFactor.value = clamp(effectiveCloud / 100, 0.25, 1.0);
+                fgu.uCloudLit.value.copy(tmpLit);
+                fgu.uCloudShadow.value.copy(tmpShadow);
+            }
+        }
+    } else if (foregroundCloudMesh) {
+        foregroundCloudMesh.visible = false;
     }
 
     // 6. GPU Weather Particles
