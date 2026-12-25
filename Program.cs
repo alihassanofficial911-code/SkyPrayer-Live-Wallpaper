@@ -39,6 +39,14 @@ internal static class Program
             {
                 try
                 {
+                    if (args.Contains("--settings", StringComparer.OrdinalIgnoreCase) &&
+                        EventWaitHandle.TryOpenExisting(@"Global\SkyPrayerWallpaper_ExplicitSettings", out var explicitEvt))
+                    {
+                        using (explicitEvt)
+                        {
+                            explicitEvt.Set();
+                        }
+                    }
                     if (EventWaitHandle.TryOpenExisting(@"Global\SkyPrayerWallpaper_OpenSettings", out var openEvt))
                     {
                         using (openEvt)
@@ -293,12 +301,14 @@ internal sealed class AppController : IDisposable
     private readonly System.Windows.Forms.Timer _networkDebounceTimer;
     private readonly System.Windows.Forms.Timer _notifyTimer;
     private readonly System.Windows.Forms.Timer _resumeDelayTimer;
+    private readonly System.Windows.Forms.Timer _fastRetryTimer;
     private readonly HashSet<string> _sentNotifications = new();
 
     private readonly bool _isStartupLaunch;
     private readonly bool _openSettingsOnLaunch;
     private readonly bool _isFirstRun;
     private readonly EventWaitHandle _openSettingsEvent;
+    private readonly EventWaitHandle _explicitSettingsEvent;
     private readonly ManualResetEvent _shutdownEvent = new(false);
     private readonly Thread _openSettingsListenerThread;
     private SettingsForm? _settingsForm;
@@ -341,6 +351,7 @@ internal sealed class AppController : IDisposable
         StartupManager.EnsureStartMenuSettingsShortcut();
         _settings.StartWithWindows = StartupManager.IsEnabled();
 
+        _explicitSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\SkyPrayerWallpaper_ExplicitSettings");
         _openSettingsEvent = new EventWaitHandle(false, EventResetMode.AutoReset, @"Global\SkyPrayerWallpaper_OpenSettings");
         _openSettingsListenerThread = new Thread(ListenForOpenSettingsSignal)
         {
@@ -357,6 +368,11 @@ internal sealed class AppController : IDisposable
         _wallpaperForm.DayOrTimeZoneChanged += OnDayOrTimeZoneChanged;
 
         _tray = new TrayManager();
+        _tray.ReattachRequested += () =>
+        {
+            Logger.Log("Tray requested manual wallpaper re-attach.");
+            _wallpaperForm.ReattachWallpaper();
+        };
         _tray.RefreshRequested += async () =>
         {
             await CheckAutoLocationAsync("manual-refresh");
@@ -405,6 +421,21 @@ internal sealed class AppController : IDisposable
             _wallpaperForm.ReattachWallpaper();
             await CheckAutoLocationAsync("power-resume");
             await RefreshAllDataAsync(forceCalendar: false);
+        };
+
+        _fastRetryTimer = new System.Windows.Forms.Timer { Interval = 2 * 60 * 1000 }; // 2 min fast retry on transient failure
+        _fastRetryTimer.Tick += async (_, _) =>
+        {
+            _fastRetryTimer.Stop();
+            if (!NetworkInterface.GetIsNetworkAvailable()) return;
+            Logger.Log("Fast retry (2m): retrying transient weather/prayer fetch...");
+            await RefreshWeatherAsync();
+            var today = PrayerStatusCalculator.FindDay(DateTime.Now.Date, _cache.PrayerCalendars);
+            if (today is null)
+            {
+                await EnsurePrayerCalendarAsync(force: false);
+                PushStateToUi();
+            }
         };
 
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
@@ -526,6 +557,7 @@ internal sealed class AppController : IDisposable
         _wallpaperForm.BeginInvoke(() =>
         {
             _wallpaperForm.ApplyMonitorBounds(_settings.MultiMonitorSpan);
+            _wallpaperForm.ReattachWallpaper();
             _perfGuard.Configure(
                 _settings.AutoPauseEnabled,
                 _settings.MultiMonitorSpan,
@@ -617,10 +649,12 @@ internal sealed class AppController : IDisposable
             {
                 _cache.Weather = weather;
                 _isOffline = false;
+                _fastRetryTimer.Stop();
             }
             else
             {
                 _isOffline = true;
+                ScheduleFastRetryIfOnline();
             }
 
             _cache.Save();
@@ -639,13 +673,38 @@ internal sealed class AppController : IDisposable
         {
             _cache.Weather = weather;
             _isOffline = false;
+            _fastRetryTimer.Stop();
             _cache.Save();
         }
         else
         {
             _isOffline = true;
+            ScheduleFastRetryIfOnline();
         }
         PushStateToUi();
+    }
+
+    private void ScheduleFastRetryIfOnline()
+    {
+        if (!NetworkInterface.GetIsNetworkAvailable()) return;
+        if (_wallpaperForm.IsDisposed) return;
+        try
+        {
+            if (_wallpaperForm.InvokeRequired)
+            {
+                _wallpaperForm.BeginInvoke(() =>
+                {
+                    _fastRetryTimer.Stop();
+                    _fastRetryTimer.Start();
+                });
+            }
+            else
+            {
+                _fastRetryTimer.Stop();
+                _fastRetryTimer.Start();
+            }
+        }
+        catch { }
     }
 
     private async Task EnsurePrayerCalendarAsync(bool force)
@@ -777,10 +836,18 @@ internal sealed class AppController : IDisposable
         {
             var idx = WaitHandle.WaitAny(handles);
             if (idx == 0) break; // shutdown
+            var explicitSettings = _explicitSettingsEvent.WaitOne(0);
             if (_wallpaperForm.IsDisposed || !_wallpaperForm.IsHandleCreated) continue;
             try
             {
-                _wallpaperForm.BeginInvoke(OpenSettings);
+                _wallpaperForm.BeginInvoke(() =>
+                {
+                    var wasRecovered = _wallpaperForm.EnsureVisibleAndAttached();
+                    if (explicitSettings || !wasRecovered)
+                        OpenSettings();
+                    else
+                        Logger.Log("Second-instance launch recovered hidden/detached wallpaper cleanly.");
+                });
             }
             catch { }
         }
@@ -950,6 +1017,7 @@ internal sealed class AppController : IDisposable
         _networkDebounceTimer.Stop();
         _notifyTimer.Stop();
         _resumeDelayTimer.Stop();
+        _fastRetryTimer.Stop();
 
         _weatherTimer.Dispose();
         _prayerTimer.Dispose();
@@ -957,6 +1025,7 @@ internal sealed class AppController : IDisposable
         _networkDebounceTimer.Dispose();
         _notifyTimer.Dispose();
         _resumeDelayTimer.Dispose();
+        _fastRetryTimer.Dispose();
 
         _perfGuard.Dispose();
         _settingsForm?.Dispose();
@@ -965,6 +1034,7 @@ internal sealed class AppController : IDisposable
         _shutdownEvent.Set();
         _openSettingsListenerThread.Join(500);
         _openSettingsEvent.Dispose();
+        _explicitSettingsEvent.Dispose();
         _shutdownEvent.Dispose();
     }
 }

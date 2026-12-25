@@ -9,7 +9,7 @@ namespace SkyPrayerWallpaper.UI;
 public sealed class WallpaperForm : Form
 {
     private readonly WallpaperHost _host = new();
-    private readonly WebView2 _webView;
+    private WebView2 _webView;
     private readonly uint _taskbarCreatedMsg;
     private readonly System.Windows.Forms.Timer _watchdogTimer;
     private readonly System.Windows.Forms.Timer _suspendTimer;
@@ -24,6 +24,9 @@ public sealed class WallpaperForm : Form
     private TimeSpan _lastUtcOffset = TimeZoneInfo.Local.GetUtcOffset(DateTime.Now);
 
     private bool _webReady;
+    private bool _webViewNeedsRecovery;
+    private bool _isRecoveringWebView;
+    private long _lastWebViewRecoveryTick;
     private bool _isPaused;
     private bool _isSuspended;
     private bool _multiMonitorSpan;
@@ -58,10 +61,17 @@ public sealed class WallpaperForm : Form
         _watchdogTimer = new System.Windows.Forms.Timer { Interval = 15000 };
         _watchdogTimer.Tick += (_, _) =>
         {
-            if (IsHandleCreated && !_host.IsStillAttached(Handle))
+            if (IsDisposed || !IsHandleCreated) return;
+            if (!Visible || !_host.IsStillAttached(Handle))
             {
-                Logger.Log("Watchdog detected detached wallpaper; re-attaching...");
+                Logger.Log($"Watchdog detected hidden/detached wallpaper (Visible={Visible}, Mode={_host.Mode}); re-attaching...");
                 ReattachWallpaper();
+            }
+            if (_webViewNeedsRecovery && !_isRecoveringWebView &&
+                Environment.TickCount64 - _lastWebViewRecoveryTick > 15_000)
+            {
+                Logger.Log("Watchdog triggering WebView2 recovery...");
+                _ = RecoverWebViewAsync();
             }
         };
 
@@ -220,10 +230,14 @@ public sealed class WallpaperForm : Form
             () => ComputeTargetBounds(_multiMonitorSpan),
             maxWaitMs: maxWaitMs,
             pollIntervalMs: 500);
-        if (!attached)
+        if (attached)
+        {
+            EnsureShownBehindIcons(ComputeTargetBounds(_multiMonitorSpan));
+        }
+        else
         {
             Hide();
-            Logger.Log("WallpaperForm.InitializeAsync: attach failed; keeping form hidden so desktop icons remain visible.");
+            Logger.Log("WallpaperForm.InitializeAsync: attach failed; keeping form hidden transiently (watchdog will retry).");
         }
         _watchdogTimer.Start();
         _dayWatchTimer.Start();
@@ -237,6 +251,11 @@ public sealed class WallpaperForm : Form
             _startupCheck25sTimer.Start();
         }
 
+        await InitializeWebViewCoreAsync();
+    }
+
+    private async Task InitializeWebViewCoreAsync()
+    {
         try
         {
             var options = new CoreWebView2EnvironmentOptions
@@ -248,9 +267,12 @@ public sealed class WallpaperForm : Form
                 userDataFolder: AppPaths.WebView2UserDataDir,
                 options: options);
 
-            await _webView.EnsureCoreWebView2Async(env);
-            var core = _webView.CoreWebView2;
+            if (IsDisposed || _webView.IsDisposed) return;
 
+            await _webView.EnsureCoreWebView2Async(env);
+            if (IsDisposed || _webView.IsDisposed) return;
+
+            var core = _webView.CoreWebView2;
             core.Settings.AreDefaultContextMenusEnabled = false;
             core.Settings.AreDevToolsEnabled = false;
             core.Settings.IsStatusBarEnabled = false;
@@ -263,6 +285,18 @@ public sealed class WallpaperForm : Form
                 AppPaths.UiFolderPath,
                 CoreWebView2HostResourceAccessKind.Allow);
 
+            core.ProcessFailed += (_, e) =>
+            {
+                Logger.Log($"WebView2 ProcessFailed (Kind={e.ProcessFailedKind}, Reason={e.Reason}); scheduling recovery.");
+                _webReady = false;
+                _isSuspended = false;
+                _webViewNeedsRecovery = true;
+                if (!IsDisposed && IsHandleCreated)
+                {
+                    try { BeginInvoke(() => _ = RecoverWebViewAsync()); } catch { }
+                }
+            };
+
             core.WebMessageReceived += (_, e) =>
             {
                 try
@@ -272,6 +306,7 @@ public sealed class WallpaperForm : Form
                     if (doc.RootElement.TryGetProperty("type", out var t) && t.GetString() == "ready")
                     {
                         _webReady = true;
+                        _webViewNeedsRecovery = false;
                         FlushPendingMessages();
                         WebUiReady?.Invoke();
                     }
@@ -287,17 +322,66 @@ public sealed class WallpaperForm : Form
                 if (e.IsSuccess && !_webReady)
                 {
                     _webReady = true;
+                    _webViewNeedsRecovery = false;
                     FlushPendingMessages();
                     WebUiReady?.Invoke();
                 }
             };
 
+            _webViewNeedsRecovery = false;
             core.Navigate("https://app.local/index.html");
             Logger.Log("WebView2 initialized and navigated to https://app.local/index.html");
         }
         catch (Exception ex)
         {
-            Logger.LogError("WallpaperForm.InitializeAsync", ex);
+            _webReady = false;
+            _webViewNeedsRecovery = true;
+            Logger.LogError("WallpaperForm.InitializeWebViewCoreAsync", ex);
+        }
+    }
+
+    private async Task RecoverWebViewAsync()
+    {
+        if (IsDisposed || _isRecoveringWebView) return;
+        var nowTick = Environment.TickCount64;
+        if (_lastWebViewRecoveryTick != 0 && nowTick - _lastWebViewRecoveryTick < 15_000) return;
+
+        _isRecoveringWebView = true;
+        _lastWebViewRecoveryTick = nowTick;
+        _webReady = false;
+        _isSuspended = false;
+        Logger.Log("Recovering disposed/failed WebView2 control...");
+
+        try
+        {
+            var oldView = _webView;
+            try { Controls.Remove(oldView); } catch { }
+            try { oldView.Dispose(); } catch { }
+
+            _webView = new WebView2
+            {
+                Dock = DockStyle.Fill,
+                DefaultBackgroundColor = Color.FromArgb(10, 18, 38),
+                Enabled = false
+            };
+            Controls.Add(_webView);
+
+            await InitializeWebViewCoreAsync();
+
+            var bounds = ComputeTargetBounds(_multiMonitorSpan);
+            if (_host.IsStillAttached(Handle))
+                EnsureShownBehindIcons(bounds);
+            else
+                ReattachWallpaper();
+        }
+        catch (Exception ex)
+        {
+            _webViewNeedsRecovery = true;
+            Logger.LogError("WallpaperForm.RecoverWebViewAsync", ex);
+        }
+        finally
+        {
+            _isRecoveringWebView = false;
         }
     }
 
@@ -388,11 +472,11 @@ public sealed class WallpaperForm : Form
         var bounds = ComputeTargetBounds(multiMonitorSpan);
         if (_host.IsStillAttached(Handle))
         {
-            _host.Reposition(Handle, bounds);
+            EnsureShownBehindIcons(bounds);
         }
-        else
+        else if (_host.Attach(Handle, bounds))
         {
-            _host.Attach(Handle, bounds);
+            EnsureShownBehindIcons(bounds);
         }
     }
 
@@ -400,18 +484,69 @@ public sealed class WallpaperForm : Form
     {
         if (!IsHandleCreated || IsDisposed) return;
         var bounds = ComputeTargetBounds(_multiMonitorSpan);
-        if (!_host.Attach(Handle, bounds))
+        if (_host.Attach(Handle, bounds))
+        {
+            EnsureShownBehindIcons(bounds);
+        }
+        else
         {
             Hide();
-            Logger.Log("WallpaperForm.ReattachWallpaper: attach failed; keeping form hidden so desktop icons remain visible.");
+            Logger.Log("WallpaperForm.ReattachWallpaper: attach failed; keeping form hidden transiently (watchdog will retry).");
         }
+    }
+
+    public bool EnsureVisibleAndAttached()
+    {
+        if (!IsHandleCreated || IsDisposed) return false;
+        var needsAttach = !Visible || !_host.IsStillAttached(Handle);
+        var needsWebView = _webViewNeedsRecovery || _webView.IsDisposed;
+
+        if (needsAttach)
+        {
+            Logger.Log($"EnsureVisibleAndAttached: recovering wallpaper (Visible={Visible}, Attached={_host.IsStillAttached(Handle)}).");
+            ReattachWallpaper();
+        }
+        if (needsWebView && !_isRecoveringWebView)
+        {
+            Logger.Log("EnsureVisibleAndAttached: triggering WebView2 recovery.");
+            _ = RecoverWebViewAsync();
+        }
+        return needsAttach || needsWebView;
+    }
+
+    private void EnsureShownBehindIcons(Rectangle bounds)
+    {
+        if (!Visible)
+        {
+            Show();
+        }
+        // Always enforce Z-order strictly behind SHELLDLL_DefView immediately after Show()
+        _host.Reposition(Handle, bounds);
     }
 
     private void PostRawMessage(string json)
     {
+        if (IsDisposed || _webView.IsDisposed || _webView.CoreWebView2 is null)
+        {
+            _webReady = false;
+            _webViewNeedsRecovery = true;
+            if (!_isRecoveringWebView && Environment.TickCount64 - _lastWebViewRecoveryTick > 15_000)
+                _ = RecoverWebViewAsync();
+            return;
+        }
+
         try
         {
-            _webView.CoreWebView2?.PostWebMessageAsString(json);
+            _webView.CoreWebView2.PostWebMessageAsString(json);
+        }
+        catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException)
+        {
+            Logger.Log($"WallpaperForm.PostRawMessage detected disposed/invalid WebView2 ({ex.GetType().Name}); scheduling recovery.");
+            _webReady = false;
+            _webViewNeedsRecovery = true;
+            _pendingStateJson = json;
+            if (!_isRecoveringWebView && Environment.TickCount64 - _lastWebViewRecoveryTick > 15_000)
+                _ = RecoverWebViewAsync();
         }
         catch (Exception ex)
         {

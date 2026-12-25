@@ -205,7 +205,7 @@ import SkyEngine from './sky-engine.js';
             el.hijriDate.textContent = '';
         }
 
-        // Badge for Preview / Offline
+        // Badge strictly for Preview mode (never show distracting red offline badge on Clock card)
         const preset = appData.previewPreset ? PREVIEW_PRESETS[appData.previewPreset] : null;
         if (appData.previewPreset === 'iqama-preview') {
             el.statusBadge.textContent = isEn ? 'Preview: Iqama Countdown' : 'معاينة: عدّاد الإقامة';
@@ -214,10 +214,6 @@ import SkyEngine from './sky-engine.js';
         } else if (preset) {
             el.statusBadge.textContent = isEn ? preset.labelEn : preset.labelAr;
             el.statusBadge.className = 'status-badge preview';
-            el.statusBadge.hidden = false;
-        } else if (appData.isOffline) {
-            el.statusBadge.textContent = isEn ? 'Offline Mode (Cached)' : 'وضع عدم الاتصال (محفوظ)';
-            el.statusBadge.className = 'status-badge offline';
             el.statusBadge.hidden = false;
         } else {
             el.statusBadge.hidden = true;
@@ -290,21 +286,24 @@ import SkyEngine from './sky-engine.js';
         }).join('');
         el.hourlyStrip.innerHTML = html;
 
-        // Subtle live sync / offline freshness footer
+        // Subtle live sync / stale-cache (>= 2h offline) muted footer note
         if (el.weatherSyncFooter) {
             let timeText = '';
+            let ageMs = 0;
             const rawUtc = appData.weatherFetchedAtUtc || w.fetchedAtUtc;
             if (rawUtc) {
                 const syncDt = new Date(rawUtc);
                 if (!Number.isNaN(syncDt.getTime())) {
                     const sf = format12h(syncDt.getHours(), syncDt.getMinutes(), lang);
                     timeText = `${sf.text} ${sf.period}`;
+                    ageMs = Math.max(0, now.getTime() - syncDt.getTime());
                 }
             }
-            if (appData.isOffline) {
+            const isStaleOffline = appData.isOffline && ageMs >= 2 * 60 * 60 * 1000;
+            if (isStaleOffline) {
                 el.weatherSyncFooter.textContent = timeText
-                    ? (isEn ? `Offline • Last sync: ${timeText}` : `وضع أوفلاين • آخر تحديث: ${timeText}`)
-                    : (isEn ? 'Offline (cached)' : 'وضع أوفلاين');
+                    ? (isEn ? `Cached • Last sync: ${timeText}` : `محفوظ • آخر تحديث: ${timeText}`)
+                    : (isEn ? 'Cached weather' : 'بيانات محفوظة');
             } else if (timeText) {
                 el.weatherSyncFooter.textContent = isEn
                     ? `Last sync: ${timeText}`

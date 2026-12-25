@@ -333,6 +333,7 @@ public sealed class WallpaperHost
     {
         if (windowHandle == IntPtr.Zero || AttachedParent == IntPtr.Zero) return false;
         if (!NativeMethods.IsWindow(AttachedParent)) return false;
+        if (!NativeMethods.IsWindowVisible(windowHandle)) return false;
         if (NativeMethods.GetAncestor(windowHandle, NativeMethods.GA_PARENT) != AttachedParent) return false;
 
         if (Mode == "Win11-24H2-Progman" && ShellDefViewHandle != IntPtr.Zero && !NativeMethods.IsWindow(ShellDefViewHandle))

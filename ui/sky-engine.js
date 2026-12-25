@@ -329,17 +329,17 @@ uniform float uDiscUvRadius;
 
 void main() {
     vec2 p = vUv - 0.5;
-    float r = length(p) * 2.0; // 0 center .. 1 edge
-    if (r > 1.0) discard;
+    float dist = length(p) * 2.0; // 0 center .. 1 edge
+    if (dist >= 1.0) discard;
 
-    // Fresnel limb rim glow + soft volumetric moonlight scatter that expands gently with clouds
-    float edgeMask = 1.0 - smoothstep(0.75, 1.0, r);
-    float rim = exp(-abs(r - uDiscUvRadius) * 18.0) * 0.28;
-    float innerHalo = exp(-pow(max(r / max(0.08, uDiscUvRadius * 1.45), 0.0), 1.6)) * 0.22;
-    float cloudBloom = exp(-r * (2.6 - 0.9 * uCloudScatter)) * (0.06 + 0.16 * uCloudScatter);
+    // Strictly monotonic exponential falloff — ZERO ring peak and ZERO hard outer circle edge
+    float cloudMist = smoothstep(0.50, 1.0, uCloudScatter);
+    float falloffRate = mix(4.2, 2.8, cloudMist);
+    float glow = exp(-dist * falloffRate) * smoothstep(1.0, 0.25, dist);
+    float maxAlpha = mix(0.18, 0.26, cloudMist);
 
-    vec3 haloCol = mix(vec3(0.70, 0.80, 0.96), vec3(0.84, 0.90, 1.0), smoothstep(0.0, 0.6, 1.0 - r));
-    float intensity = (rim + innerHalo + cloudBloom) * edgeMask * uOpacity * (0.28 + 0.72 * uIllum);
+    vec3 haloCol = mix(vec3(0.68, 0.80, 0.96), vec3(0.84, 0.91, 1.0), exp(-dist * 2.2));
+    float intensity = glow * maxAlpha * uOpacity * (0.25 + 0.75 * uIllum);
 
     gl_FragColor = vec4(haloCol * intensity, intensity);
 }
@@ -504,6 +504,8 @@ uniform float uDustFactor;
 uniform float uStormFactor;
 uniform float uLightning;
 uniform float uBright;
+uniform float uNightFactor;
+uniform float uMoonIllum;
 
 float hash21(vec2 p) {
     p = fract(p * vec2(234.34, 435.345));
@@ -573,36 +575,44 @@ void main() {
         }
     } else {
         // Tier 3 (>=15% or rain/storm): sleek 3-octave multi-deck clouds with single-pass analytical lighting
-        float dHigh = cloudDeck(skyP * vec2(0.95, 2.55) + vec2(windDrift * 0.38, 0.0), uCoverHigh, 0.34);
-        float dMid = cloudDeck(skyP * 1.42 + vec2(windDrift * 0.68, 1.7), uCoverMid, 0.28);
-        float dLow = cloudDeck(skyP * 1.88 + vec2(windDrift * 1.05, 4.3), uCoverLow, 0.25);
+        // Wider horizontal ratios prevent vertical column stretching near the zenith
+        float dHigh = cloudDeck(skyP * vec2(1.45, 1.25) + vec2(windDrift * 0.38, 0.4), uCoverHigh, 0.30);
+        float dMid = cloudDeck(skyP * vec2(1.75, 1.35) + vec2(windDrift * 0.68, 2.1), uCoverMid, 0.24);
+        float dLow = cloudDeck(skyP * vec2(2.30, 1.70) + vec2(windDrift * 1.05, 5.3), uCoverLow, 0.22);
 
         // Single-pass analytical optical shading & Beer-Lambert silver-lining rims
-        float shadowMid = clamp(mix(0.82, 0.28, dMid) * (0.72 + 0.28 * litHeightBias), 0.0, 1.0);
-        float shadowLow = clamp(mix(0.76, 0.20, dLow) * (0.65 + 0.35 * litHeightBias), 0.0, 1.0);
-        float edgeTrans = 1.0 - smoothstep(0.30, 0.92, dLow * 0.7 + dMid * 0.5);
-        float silverRim = forward * (0.35 + 0.95 * edgeTrans) * 1.25;
+        float shadowMid = clamp(mix(0.84, 0.24, dMid) * (0.72 + 0.28 * litHeightBias), 0.0, 1.0);
+        float shadowLow = clamp(mix(0.78, 0.18, dLow) * (0.65 + 0.35 * litHeightBias), 0.0, 1.0);
+        float edgeTrans = 1.0 - smoothstep(0.28, 0.90, dLow * 0.7 + dMid * 0.5);
+        float silverRim = forward * (0.35 + 0.95 * edgeTrans) * 1.15;
+
+        // Silver-blue moonlight forward-scattering / rim glow around the 3D Moon at night
+        float moonForward = exp(-lightDist * 2.15) * (0.30 + 0.70 * uMoonIllum) * uNightFactor;
+        float moonRim = moonForward * (0.38 + 1.10 * edgeTrans);
+        vec3 moonSilverCol = vec3(0.68, 0.81, 0.98);
+        float nightAlphaBoost = 1.0 + 0.28 * uNightFactor;
 
         // Composite High -> Mid -> Low
         if (dHigh > 0.01) {
-            float aH = dHigh * 0.28 * horizFade;
-            vec3 cH = mix(uCloudShadow, uCloudLit, 0.74) + uLightColor * forward * 0.48;
+            float aH = clamp(dHigh * 0.26 * nightAlphaBoost * horizFade, 0.0, 0.80);
+            vec3 cH = mix(uCloudShadow, uCloudLit, 0.78) + uLightColor * forward * 0.38 + moonSilverCol * moonForward * 0.20;
             col = mix(col, cH, aH);
             alpha = max(alpha, aH);
         }
 
         if (dMid > 0.01) {
-            float aM = dMid * (0.50 + 0.18 * uStormFactor) * horizFade;
-            vec3 cM = mix(uCloudShadow, uCloudLit, shadowMid) + uLightColor * silverRim * 0.58;
+            float aM = clamp(dMid * (0.52 + 0.18 * uStormFactor) * nightAlphaBoost * horizFade, 0.0, 0.90);
+            vec3 cM = mix(uCloudShadow, uCloudLit, shadowMid) + uLightColor * silverRim * 0.50 + moonSilverCol * moonRim * 0.44;
             col = mix(col, cM, aM);
             alpha = 1.0 - (1.0 - alpha) * (1.0 - aM);
         }
 
         if (dLow > 0.01) {
-            float aL = dLow * (0.68 + 0.22 * uStormFactor) * horizFade;
+            float aL = clamp(dLow * (0.68 + 0.22 * uStormFactor) * nightAlphaBoost * horizFade, 0.0, 0.92);
             vec3 darkUnder = uCloudShadow * (1.0 - 0.42 * uStormFactor);
             vec3 cL = mix(darkUnder, uCloudLit, shadowLow);
-            cL += uLightColor * silverRim * 0.82;
+            cL += uLightColor * silverRim * 0.72;
+            cL += moonSilverCol * moonRim * 0.56;
             cL += vec3(0.78, 0.88, 1.0) * uLightning * (0.55 + 0.45 * dLow);
             col = mix(col, cL, aL);
             alpha = 1.0 - (1.0 - alpha) * (1.0 - aL);
@@ -612,7 +622,7 @@ void main() {
     // Subtle visibility fog banks hugging lower half of screen
     if (uVisibilityFog > 0.01) {
         float fogBand = (1.0 - smoothstep(0.0, 0.58, y));
-        float fogNoise = fbm(vec2(vUv.x * 3.0 + windDrift * 0.5, vUv.y * 4.5));
+        float fogNoise = fbm3(vec2(vUv.x * 3.0 + windDrift * 0.5, vUv.y * 4.5));
         float aFog = uVisibilityFog * fogBand * (0.28 + 0.28 * fogNoise);
         vec3 cFog = mix(vec3(0.18, 0.22, 0.30), vec3(0.80, 0.84, 0.89), clamp(uBright, 0.0, 1.0));
         col = mix(col, cFog, clamp(aFog, 0.0, 0.75));
@@ -622,7 +632,7 @@ void main() {
     // Subtle warm dust wisps when windy/dusty
     if (uDustFactor > 0.01) {
         float dustBand = (1.0 - smoothstep(0.0, 0.72, y));
-        float dn = fbm(vec2(vUv.x * 2.5 - windDrift * 1.4, vUv.y * 3.0));
+        float dn = fbm3(vec2(vUv.x * 2.5 - windDrift * 1.4, vUv.y * 3.0));
         float aDust = uDustFactor * dustBand * (0.14 + 0.22 * dn);
         vec3 cDust = mix(vec3(0.36, 0.28, 0.20), vec3(0.84, 0.68, 0.46), clamp(uBright, 0.0, 1.0));
         col = mix(col, cDust, aDust);
@@ -1305,6 +1315,19 @@ function initThree() {
             transparent: true,
             opacity: 1.0
         });
+        // Gently soften grazing edge transition on the lit lunar limb so it blends seamlessly into the halo
+        moonMat.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <dithering_fragment>',
+                `
+                float _limbDot = clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0);
+                float _litLuma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+                float _limbLift = pow(1.0 - _limbDot, 2.2) * smoothstep(0.08, 0.45, _litLuma) * 0.14;
+                gl_FragColor.rgb += vec3(0.76, 0.85, 0.98) * _limbLift;
+                #include <dithering_fragment>
+                `
+            );
+        };
         moonMesh = new THREE.Mesh(moonGeo, moonMat);
         moonMesh.renderOrder = 3;
         // Rotate so NASA LRO's Near Side (u=0.5) faces the viewer
@@ -1354,7 +1377,9 @@ function initThree() {
                 uDustFactor: { value: 0 },
                 uStormFactor: { value: 0 },
                 uLightning: { value: 0 },
-                uBright: { value: 0.5 }
+                uBright: { value: 0.5 },
+                uNightFactor: { value: 0 },
+                uMoonIllum: { value: 0 }
             }
         });
         cloudMesh = new THREE.Mesh(cloudGeo, cloudMat);
@@ -1973,13 +1998,19 @@ function updateAndRender(dtSec, nowMs) {
 
         const lightRgb = useSunLight
             ? lerpRgb([255, 240, 210], [255, 168, 86], sunWarmth)
-            : (moonActive ? [204, 224, 255] : [96, 122, 168]);
+            : (moonActive ? [188, 214, 255] : [96, 122, 168]);
 
         const litBase = lerpRgb([132, 148, 178], [248, 246, 244], clamp(palette.bright * 1.15, 0, 1));
-        const litTinted = useSunLight && sunWarmth > 0.25
+        let litTinted = useSunLight && sunWarmth > 0.25
             ? lerpRgb(litBase, [255, 188, 132], sunWarmth * 0.58)
             : litBase;
-        const shdBase = lerpRgb([22, 32, 54], [122, 136, 158], clamp(palette.bright, 0, 1));
+        let shdBase = lerpRgb([22, 32, 54], [122, 136, 158], clamp(palette.bright, 0, 1));
+
+        // Nighttime cloud body contrast (#1B2B48 shadow -> #2B4168 lit against #070D1D sky)
+        if (nightFactor > 0.05) {
+            shdBase = lerpRgb(shdBase, [27, 43, 72], nightFactor * 0.92);
+            litTinted = lerpRgb(litTinted, [43, 65, 104], nightFactor * 0.88);
+        }
 
         const wispyOpacity = isWispyTier
             ? lerp(0.10, 0.18, clamp((s.cloudCover - 5) / 10, 0, 1))
@@ -2004,6 +2035,8 @@ function updateAndRender(dtSec, nowMs) {
         cu.uStormFactor.value = palette.isStorm ? 1.0 : (palette.isRain ? 0.5 : 0.0);
         cu.uLightning.value = lightningStrength;
         cu.uBright.value = palette.bright;
+        cu.uNightFactor.value = nightFactor;
+        cu.uMoonIllum.value = moonActive ? s.moonFraction : 0.0;
     }
 
     // 6. GPU Weather Particles

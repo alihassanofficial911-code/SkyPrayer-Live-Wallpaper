@@ -51,6 +51,7 @@ public sealed class TrayManager : IDisposable
     private readonly NotifyIcon _notifyIcon;
     private readonly ContextMenuStrip _menu;
     private readonly Icon _icon;
+    private readonly ToolStripMenuItem _reattachItem;
     private readonly ToolStripMenuItem _refreshItem;
     private readonly ToolStripMenuItem _pauseItem;
     private readonly ToolStripMenuItem _previewRoot;
@@ -63,6 +64,7 @@ public sealed class TrayManager : IDisposable
     private bool _isManualPaused;
     private string? _activePreviewKey;
 
+    public event Action? ReattachRequested;
     public event Action? RefreshRequested;
     public event Action? TogglePauseRequested;
     public event Action<string?>? PreviewRequested;
@@ -80,6 +82,9 @@ public sealed class TrayManager : IDisposable
             ForeColor = Color.FromArgb(241, 245, 249),
             Font = new Font("Segoe UI", 9.5f, FontStyle.Regular)
         };
+
+        _reattachItem = new ToolStripMenuItem();
+        _reattachItem.Click += (_, _) => ReattachRequested?.Invoke();
 
         _refreshItem = new ToolStripMenuItem();
         _refreshItem.Click += (_, _) => RefreshRequested?.Invoke();
@@ -111,6 +116,7 @@ public sealed class TrayManager : IDisposable
         _exitItem.Click += (_, _) => ExitRequested?.Invoke();
 
         _menu.Items.AddRange([
+            _reattachItem,
             _refreshItem,
             _pauseItem,
             _previewRoot,
@@ -140,6 +146,7 @@ public sealed class TrayManager : IDisposable
         _startupItem.Checked = startupEnabled;
 
         _menu.RightToLeft = _isEn ? RightToLeft.No : RightToLeft.Yes;
+        _reattachItem.Text = _isEn ? "Re-attach Wallpaper" : "إعادة إظهار الخلفية";
         _refreshItem.Text = _isEn ? "Refresh Now" : "تحديث البيانات الآن";
         _pauseItem.Text = _isManualPaused
             ? (_isEn ? "Resume Animation" : "استئناف الحركة")
